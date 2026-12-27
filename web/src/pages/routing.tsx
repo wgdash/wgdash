@@ -6,29 +6,112 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
+import { CopyButton } from "@/components/ui/copy-button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { api, type AppState, type MutationResult, type Network, type Status, useApiMutation, usePlan } from "@/lib/api"
-import { allows, describeLink, type Links, newRoutesHint, pairKey, setWay } from "@/lib/links"
-import { AccessMatrix, behindNames, clearOfHeader } from "@/components/access-matrix"
-import { TrafficMap } from "@/components/traffic-map"
-import { atOnce, changes, describeChanges } from "@/lib/access"
+import { api, type AppState, type MutationResult, type Peer, type Status, useApiMutation, usePlan } from "@/lib/api"
+import {
+  allows,
+  describeLink,
+  type Links,
+  markInstalled,
+  pairKey,
+  setWay,
+  stillLate,
+  unmarkInstalled,
+  waiting,
+} from "@/lib/links"
+import { AccessMatrix, behindNames } from "@/components/access-matrix"
+import { usePeerDialogs } from "@/components/peer-dialog"
+import { type ExitSwitch, textLink, TrafficMap } from "@/components/traffic-map"
+import { atOnce, changes, describeChanges, describeLans, withLinks } from "@/lib/access"
 import { cn } from "@/lib/utils"
 
 /** The first column of the links: it stays in view when the table scrolls sideways. */
 const names = cn("sticky left-0 z-10 max-sm:max-w-32", behindNames, "before:bg-tint-sky")
 
-function Code({ children }: { children: React.ReactNode }) {
+/** Commands or a config, with what they are and a button that copies them. */
+function Code({ text, name, label = name, none }: { text: string; name: string; label?: string; none?: string }) {
   return (
-    <pre className="overflow-x-auto rounded-lg bg-sunk p-3 font-mono text-xs leading-relaxed whitespace-pre">
-      {children}
-    </pre>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-1">
+      <div className="flex min-h-8 items-center justify-between gap-3 text-sm text-muted-foreground">
+        <p className="min-w-0 wrap-anywhere">{label}</p>
+        {text && (
+          <CopyButton text={text} label={`Copy ${name}`} title={`Copy ${name}`} size="icon-sm" variant="ghost" />
+        )}
+      </div>
+      <pre className="overflow-x-auto rounded-lg bg-sunk p-3 font-mono text-xs leading-relaxed whitespace-pre outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        {text || none}
+      </pre>
+    </div>
+  )
+}
+
+/** A device that needs its new config, or that was just marked as having it. */
+function Reminder({
+  peer,
+  links,
+  installed,
+  onOpen,
+  onInstalled,
+  onUndo,
+}: {
+  peer: Peer
+  links: string[]
+  installed: boolean
+  onOpen: () => void
+  onInstalled: () => void
+  onUndo: () => void
+}) {
+  const row = React.useRef<HTMLLIElement>(null)
+  // each of the two buttons goes away when it is used, and the focus with it
+  const used = React.useRef(false)
+  React.useEffect(() => {
+    if (used.current) row.current?.querySelector<HTMLElement>("[data-next]")?.focus({ preventScroll: true })
+    used.current = false
+  }, [installed])
+  const use = (run: () => void) => () => {
+    used.current = true
+    run()
+  }
+  const custom = peer.effective_routing === "custom"
+  return (
+    <li ref={row} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-sm">
+      <span className="min-w-0 flex-1 basis-48 wrap-anywhere">
+        <span className="font-medium">{peer.name}</span>
+        {installed && (
+          <>
+            <span className="text-muted-foreground"> marked as installed · </span>
+            <button type="button" data-next className={textLink} onClick={use(onUndo)}>
+              Undo<span className="sr-only">: {peer.name} is marked as installed</span>
+            </button>
+          </>
+        )}
+        <span className="block text-xs text-muted-foreground">
+          {custom && "Add the other network to its AllowedIPs first. "}
+          {links.join(", ")}
+        </span>
+      </span>
+      {/* these keep their room, so that no other button comes under the pointer */}
+      <span className={cn("flex gap-2", installed && "invisible")}>
+        <Button variant="outline" size="sm" onClick={onOpen}>
+          {custom ? "Edit peer" : "Show config"}
+          <span className="sr-only">
+            {custom ? "" : " of"} {peer.name}
+          </span>
+        </Button>
+        <Button data-next={installed ? undefined : ""} variant="outline" size="sm" onClick={use(onInstalled)}>
+          Mark installed<span className="sr-only">: {peer.name} has its new config</span>
+        </Button>
+      </span>
+    </li>
   )
 }
 
 /**
- * Links ticked in this browser whose devices may still have the old config, as "a|b" network ids.
- * The server cannot see which config a device runs, so the reminder stays until it is dismissed.
+ * Links ticked in this browser whose devices may still have the old config, as "a|b" network ids, and the
+ * devices that are done, as "a|b|peer". The server cannot see which config a device runs, so the reminder
+ * stays until it is dismissed.
  */
 const NOTES_KEY = "wgdash-link-notes"
 function loadNotes(): string[] {
@@ -52,58 +135,146 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
       // private mode: the reminder lasts until the page is reloaded
     }
   }
-  // only links that still exist, between networks that still exist, with a device left to update
-  const reminders = notes.flatMap((key) => {
-    const [a, b] = key.split("|").map((id) => nets.find((n) => n.id === id))
-    if (!a || !b || !(allows(state, a.id, b.id) || allows(state, b.id, a.id))) return []
-    const todo = newRoutesHint(state.peers, a.id, b.id, true)
-    return todo ? [{ key, title: describeLink(state, a, b).title, todo }] : []
-  })
-  const setLinks = useApiMutation(async (next: Links) => {
+  const dialogs = usePeerDialogs()
+  // device by device, as one new config is enough for all its links: only for links that still exist
+  // Devices marked as installed keep their row until a link changes: the next row would otherwise move under
+  // the pointer, where a double-click marks it too. Until then `notes` also keeps the links that are over.
+  const [marked, setMarked] = React.useState<{ peer: string; links: string[] }[]>([])
+  const late = waiting(state.peers, notes)
+  const reminders = new Map<Peer, { key: string; title: string; installed: boolean }[]>()
+  for (const key of notes) {
+    const [a, b, done] = key.split("|")
+    const [from, to] = [a, b].map((id) => nets.find((n) => n.id === id))
+    if (done || !from || !to || !(allows(state, a, b) || allows(state, b, a))) continue
+    const { title } = describeLink(state, from, to)
+    for (const p of state.peers) {
+      const installed = marked.some((m) => m.peer === p.id && m.links.includes(key))
+      if (installed || late.get(key)?.has(p.id))
+        reminders.set(p, [...(reminders.get(p) ?? []), { key, title, installed }])
+    }
+  }
+  const allInstalled = [...reminders.values()].flat().every((l) => l.installed)
+  const linksBox = React.useRef<HTMLDivElement>(null)
+  const remember = (all: string[], left: string[]) => {
+    saveNotes(left)
+    setNotes(all)
+  }
+  const markDone = (p: Peer) => {
+    const links = reminders.get(p)!.map((l) => l.key)
+    // what is stored may have changed in another tab, what is shown also has the links that are over
+    remember(
+      markInstalled(state.peers, notes, links, p.id).all,
+      markInstalled(state.peers, loadNotes(), links, p.id).left,
+    )
+    setMarked([...marked.filter((m) => m.peer !== p.id), { peer: p.id, links }])
+  }
+  const unmark = (p: Peer) => {
+    const links = marked.find((m) => m.peer === p.id)!.links
+    remember(unmarkInstalled(notes, notes, links, p.id), unmarkInstalled(loadNotes(), notes, links, p.id))
+    setMarked(marked.filter((m) => m.peer !== p.id))
+  }
+  const setLinks = useApiMutation(async ({ next, onSaved }: { next: Links; onSaved: () => void }) => {
     const res = await api<MutationResult>("PUT", "/api/links", next)
-    // show it right away: the next click builds on these links, so it must not see the old ones
-    qc.setQueryData<AppState>(["state"], (s) => s && { ...s, ...next })
+    // show it right away: the next click builds on these links, so it must not see the old ones. All of it at
+    // once: a link without who reaches whom, or without its notes, would say the wrong thing for a moment
+    onSaved()
+    qc.setQueryData<AppState>(["state"], (s) => s && withLinks(s, next))
     return res
   })
-  // A link changes who can reach whom, so say what just changed and keep it one click from undone.
-  const toggle = (a: Network, b: Network, open: boolean, undoing = false) => {
-    // not the state from when the toast appeared: undoing one box must keep what changed since
+  // A link changes who can reach whom, so say what just changed and keep it one click from undone. It is
+  // said below the boxes, and in the answer of the matrix: a message on top would hide some of them.
+  const [done, setDone] = React.useState<{
+    a: string
+    b: string
+    open: boolean
+    undone: boolean
+    text: string
+    matrix: boolean
+  }>()
+  const toggle = (a: string, b: string, open: boolean, { undoing = false, matrix = false } = {}) => {
+    const from = nets.find((n) => n.id === a)
+    const to = nets.find((n) => n.id === b)
+    if (!from || !to || setLinks.isPending) return
+    // not the state from when it was offered: undoing one box must keep what changed since
     const now = qc.getQueryData<AppState>(["state"]) ?? state
-    const next = setWay(now, a.id, b.id, open)
-    const { title, description } = describeLink(next, a, b)
-    const isNew = open && !allows(now, b.id, a.id)
+    const next = setWay(now, a, b, open)
+    const { title, description } = describeLink(next, from, to)
+    const isNew = open && !allows(now, b, a)
     // with names: on a phone, the matrix that shows it may be out of view
     const did = changes(now, next)
     const who = did.gained.size || did.lost.size ? describeChanges(now, did, true) : description
-    setLinks.mutate(next, {
-      onError: (e) => toast.error(e.message),
-      onSuccess: () => {
-        setFollowed(a.id)
-        const key = pairKey(a.id, b.id)
-        const had = loadNotes()
-        const kept = had.filter((k) => k !== key)
-        // only the first way between two networks changes their devices' configs; the reminder goes
-        // when that link is taken back or removed
-        const linked = allows(next, a.id, b.id) || allows(next, b.id, a.id)
-        saveNotes((isNew && !undoing) || (had.includes(key) && linked) ? [...kept, key] : kept)
-        // a new link: first what is left to do, then who doesn't have to wait for it
-        const todo = open && ((isNew && !undoing) || had.includes(key)) && newRoutesHint(state.peers, a.id, b.id)
-        const now = atOnce(state, did, a.id, b.id)
-        toast.success(title, {
-          description: todo
-            ? [todo, now.gained.size > 0 && describeChanges(state, now, true)].filter(Boolean).join(" ")
-            : who,
-          duration: 10000,
-          // the change shows on the right of the map
-          position: "bottom-left",
-          action: undoing ? undefined : { label: "Undo", onClick: () => toggle(a, b, !open, true) },
-        })
-      },
-    })
+    const onSaved = () => {
+      setMarked([])
+      setFollowed(a)
+      const key = pairKey(a, b)
+      const had = loadNotes()
+      const others = had.filter((k) => k !== key && !k.startsWith(`${key}|`))
+      // only the first way between two networks changes their devices' configs; the reminder goes
+      // when that link is taken back or removed
+      const linked = allows(next, a, b) || allows(next, b, a)
+      const notes = isNew && !undoing ? [...others, key] : linked ? had : others
+      saveNotes(notes)
+      // the list below names the devices that have to wait, so this is for the others
+      const waits = open && stillLate(now.peers, notes, a, b).length > 0
+      const soon = atOnce(now, did, a, b)
+      const already = waits ? (soon.gained.size > 0 ? describeChanges(now, soon, true) : "") : who
+      const text = [`${title}.`, already, describeLans(now, did, true)].filter(Boolean).join(" ")
+      setDone({ a, b, open, undone: undoing, text, matrix })
+    }
+    setLinks.mutate({ next, onSaved }, { onError: (e) => toast.error(e.message) })
+  }
+  // only as long as it is still so
+  const canUndo = done && !done.undone && allows(state, done.a, done.b) === done.open ? done : undefined
+  const undo = canUndo && ((matrix: boolean) => toggle(canUndo.a, canUndo.b, !canUndo.open, { undoing: true, matrix }))
+
+  const setPeer = useApiMutation((v: { peer: Peer; enabled: boolean }) =>
+    api("PATCH", `/api/peers/${v.peer.id}`, { enabled: v.enabled }),
+  )
+  const [justOn, setJustOn] = React.useState<string>()
+  const [exitNews, setExitNews] = React.useState("")
+  const exits: ExitSwitch = {
+    justOn,
+    pending: setPeer.isPending,
+    set: (peer, enabled) =>
+      setPeer.mutate(
+        { peer, enabled },
+        {
+          onError: (e) => toast.error(e.message),
+          onSuccess: () => {
+            // stays when it is turned off again: the button must not be gone until the page knows that
+            if (enabled) setJustOn(peer.id)
+            setExitNews(
+              enabled
+                ? `${peer.name} turned on. Its network has internet once it connects.`
+                : `${peer.name} turned off again.`,
+            )
+          },
+        },
+      ),
   }
   const plan = usePlan()
+  // a shorter tab must not pull the page, and the tabs with it, away from the mouse
+  const panels = React.useRef<HTMLDivElement>(null)
+  const keepPlace = () => {
+    const box = panels.current?.getBoundingClientRect()
+    if (box) panels.current!.style.minHeight = `${Math.max(0, Math.min(box.height, innerHeight - box.top))}px`
+  }
+  // the commands know interfaces, the rest of the page knows networks
+  const netOf = (iface: string) => nets.find((n) => n.iface === iface)?.name
+  const ifaces = nets.map((n) => `${n.iface} is ${n.name}`).join(", ")
   // The network the map follows. A link that changes puts its network there, so the new line is seen.
   const [followed, setFollowed] = React.useState<string | null>(null)
+
+  const mapCard = React.useRef<HTMLDivElement>(null)
+  const showOnMap = (network: string) => {
+    setFollowed(network)
+    // the list of networks or the select, whichever is there at this width
+    const picker = [...(mapCard.current?.querySelectorAll<HTMLElement>("[data-from] input, button[data-from]") ?? [])]
+      .filter((el) => el.closest("[data-from]")!.getBoundingClientRect().width > 0)
+      .find((el) => el.tagName === "BUTTON" || el.closest<HTMLElement>("[data-from]")!.dataset.from === network)
+    picker?.focus({ preventScroll: true })
+    mapCard.current?.scrollIntoView({ block: "start" })
+  }
 
   // The box under the pointer or the keyboard focus, as [from, to]. The matrix and the map show what it would do.
   const [pointed, setPointed] = React.useState<[string, string] | null>(null)
@@ -116,14 +287,23 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
       <AccessMatrix
         state={state}
         preview={preview}
-        newLinks={reminders.map((r) => r.key)}
+        status={status}
+        exits={exits}
+        newLinks={notes}
+        undo={canUndo?.open ? { from: canUndo.a, to: canUndo.b, run: () => undo!(true) } : undefined}
+        onFollow={showOnMap}
         onAllow={(a, b) => {
           setPointed(null)
-          toggle(a, b, true)
+          toggle(a.id, b.id, true, { matrix: true })
         }}
         onPoint={setPointed}
         pending={setLinks.isPending}
       />
+
+      {/* the page shows it where it was turned on; this says it */}
+      <p role="status" className="sr-only">
+        {exitNews}
+      </p>
 
       {/* Side by side where the table and the map both fit, so that a box and the line it would change are in
           one view. Only the table says how wide the first one is: text next to it wraps. */}
@@ -136,20 +316,20 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
               get back. Tick both directions to let either side connect; anything not ticked is dropped.
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent ref={linksBox}>
             {nets.length < 2 ? (
               <p className="text-sm text-muted-foreground">Add a second network to link networks together.</p>
             ) : (
-              <div className={cn("[&>[data-slot=table-container]]:scroll-pl-36", clearOfHeader)}>
+              <div className="[&>[data-slot=table-container]]:scroll-pl-36">
                 {/* above the boxes, as the matrix may be out of view; keeps its line, so they don't move */}
                 <div className="@container">
-                  <p className="mb-2 min-h-[2lh] text-sm text-muted-foreground @2xl:min-h-[1lh] pointer-coarse:hidden">
+                  <p className="mb-2 min-h-[2lh] text-sm text-muted-foreground pointer-coarse:hidden">
                     {!preview && "Point at a box to see what it would change."}
                     {/* only what a box would do is news, not the hint that comes back after it */}
                     <span role="status">
                       {pointed &&
                         preview &&
-                        `From ${nameOf(pointed[0])} to ${nameOf(pointed[1])}: ${describeChanges(state, preview)}`}
+                        `From ${nameOf(pointed[0])} to ${nameOf(pointed[1])}: ${describeChanges(state, preview)} ${describeLans(state, preview)}`}
                     </span>
                   </p>
                 </div>
@@ -187,6 +367,7 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
                               <span className="text-muted-foreground">·</span>
                             ) : (
                               <Checkbox
+                                data-link={`${a.id}>${b.id}`}
                                 className="relative after:absolute after:-inset-3 after:content-['']"
                                 aria-label={`${a.name} can connect to ${b.name}`}
                                 checked={allows(state, a.id, b.id)}
@@ -198,7 +379,7 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
                                   if (setLinks.isPending) return
                                   // done: showing how to undo it right away would only confuse
                                   setPointed(null)
-                                  toggle(a, b, v === true)
+                                  toggle(a.id, b.id, v === true)
                                 }}
                               />
                             )}
@@ -210,27 +391,51 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
                 </Table>
               </div>
             )}
-            {reminders.length > 0 && (
+            {/* below the boxes, so that they stay where they are; there from the start, for screen readers */}
+            <div className="@container">
+              <p role="status" className="text-sm wrap-anywhere">
+                {done && !done.matrix && <span className="mt-3 block">{done.text}</span>}
+              </p>
+              {/* the answer of the matrix has said it */}
+              {done?.matrix && <p className="mt-3 text-sm wrap-anywhere">{done.text}</p>}
+              {undo && (
+                <button
+                  type="button"
+                  className={cn(textLink, "text-sm")}
+                  aria-disabled={setLinks.isPending}
+                  onClick={() => {
+                    // back to the box, as this button goes away
+                    linksBox.current?.querySelector<HTMLElement>(`[data-link="${done!.a}>${done!.b}"]`)?.focus()
+                    setPointed(null)
+                    undo(false)
+                  }}
+                >
+                  Undo
+                </button>
+              )}
+            </div>
+            {reminders.size > 0 && (
               <div className="@container mt-4 border-t pt-4">
-                <p className="text-sm font-medium">Devices that still need their new config</p>
+                <p role="status" className="text-sm font-medium">
+                  {allInstalled ? "Every device has its new config." : "Devices that still need their new config"}
+                </p>
                 <p className="text-sm text-muted-foreground">
                   The server applies a link at once, but a device only learns the other network's addresses from its
                   config. Until it has the new one, it can't use the link. Devices not listed here need nothing new.
                 </p>
-                <ul className="mt-2 grid gap-2">
-                  {reminders.map((r) => (
-                    <li key={r.key} className="flex items-start justify-between gap-3 text-sm">
-                      <span>
-                        <span className="font-medium">{r.title}.</span> {r.todo}
-                      </span>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => saveNotes(loadNotes().filter((k) => k !== r.key))}
-                      >
-                        Done
-                      </Button>
-                    </li>
+                <ul className="mt-2 grid gap-3">
+                  {[...reminders].map(([p, links]) => (
+                    <Reminder
+                      key={p.id}
+                      peer={p}
+                      links={links.map((l) => l.title)}
+                      installed={links.every((l) => l.installed)}
+                      onOpen={() =>
+                        p.effective_routing === "custom" ? dialogs.open({ peer: p }) : dialogs.showConfig(p.id)
+                      }
+                      onInstalled={() => markDone(p)}
+                      onUndo={() => unmark(p)}
+                    />
                   ))}
                 </ul>
               </div>
@@ -238,7 +443,7 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
           </CardContent>
         </Card>
 
-        <Card tone="mint" className="min-w-0 flex-[8_1_41rem]">
+        <Card ref={mapCard} tone="mint" className="min-w-0 flex-[8_1_41rem]">
           <CardHeader>
             <CardTitle>Traffic paths</CardTitle>
             <CardDescription>
@@ -251,7 +456,8 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
               state={state}
               shown={followed}
               onShow={setFollowed}
-              newLinks={reminders.map((r) => r.key)}
+              newLinks={notes}
+              exits={exits}
               status={status}
               preview={
                 pointed && next && preview
@@ -272,43 +478,70 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
         <CardHeader>
           <CardTitle>Applied plan</CardTitle>
           <CardDescription>
-            Exactly what wgdash runs on the host (keys redacted). WAN interface:{" "}
-            <span className="font-mono text-foreground">{plan.data?.wan || "(none)"}</span>
+            {/* worked out from the saved settings, not read from the host */}
+            {state.dry_run
+              ? "What wgdash would run on the host without dry-run mode"
+              : state.last_apply.errors.length > 0
+                ? "What wgdash runs on the host. The last apply had errors, so the host may differ"
+                : "What wgdash runs on the host"}{" "}
+            (keys redacted). WAN interface:{" "}
+            <span className="font-mono text-foreground">
+              {plan.data ? plan.data.wan || "(none)" : plan.isError ? "unknown" : "…"}
+            </span>
           </CardDescription>
           <CardAction>
-            <Button variant="outline" size="sm" onClick={() => plan.refetch()} disabled={plan.isFetching}>
+            <Button
+              variant="outline"
+              size="sm" // not disabled, which would take the focus away
+              aria-disabled={plan.isFetching}
+              onClick={() => plan.isFetching || plan.refetch()}
+            >
               <RefreshCwIcon className={plan.isFetching ? "animate-spin" : ""} /> Refresh
             </Button>
           </CardAction>
         </CardHeader>
         <CardContent>
+          {plan.isError && (
+            <p role="alert" className="mb-4 text-sm text-destructive-text">
+              {plan.data ? "Couldn't refresh the plan, so this is an older one" : "Couldn't load the plan"}:{" "}
+              {plan.error.message}. Try Refresh.
+            </p>
+          )}
+          {plan.isPending && <p className="text-sm text-muted-foreground">Loading the plan…</p>}
           {plan.data && (
-            <Tabs defaultValue="interfaces">
+            <Tabs defaultValue="interfaces" onValueChange={keepPlace}>
               <TabsList>
                 <TabsTrigger value="interfaces">Interfaces</TabsTrigger>
                 <TabsTrigger value="routes">Routes &amp; rules</TabsTrigger>
                 <TabsTrigger value="nft">nftables</TabsTrigger>
               </TabsList>
-              <TabsContent value="interfaces" className="grid gap-4 pt-2">
-                {plan.data.interfaces.map((i) => (
-                  <div key={i.iface} className="grid gap-2">
-                    <div className="font-mono text-sm font-medium">{i.iface}</div>
-                    <Code>{i.commands.join("\n")}</Code>
-                    <details className="text-sm">
-                      <summary className="cursor-pointer py-1 text-muted-foreground">WireGuard config</summary>
-                      <div className="pt-2">
-                        <Code>{i.conf}</Code>
+              <div ref={panels} className="pt-2">
+                <TabsContent value="interfaces" className="grid gap-1">
+                  {plan.data.interfaces.map((i) => (
+                    <details key={i.iface} className="text-sm">
+                      <summary className="cursor-pointer rounded-sm py-1.5 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:py-3">
+                        {netOf(i.iface) ? `${netOf(i.iface)} · ` : ""}
+                        <span className="font-mono">{i.iface}</span>
+                      </summary>
+                      <div className="grid gap-2 pt-1 pb-4">
+                        <Code text={i.commands.join("\n")} name="commands" label="Commands" />
+                        <Code text={i.conf} name="WireGuard config" />
                       </div>
                     </details>
-                  </div>
-                ))}
-              </TabsContent>
-              <TabsContent value="routes" className="pt-2">
-                <Code>{plan.data.routes.join("\n") || "# none – no site subnets or exit peers"}</Code>
-              </TabsContent>
-              <TabsContent value="nft" className="pt-2">
-                <Code>{plan.data.nft}</Code>
-              </TabsContent>
+                  ))}
+                </TabsContent>
+                <TabsContent value="routes">
+                  <Code
+                    text={plan.data.routes.join("\n")}
+                    name="routes and rules"
+                    label={ifaces}
+                    none="# none – no site subnets or exit peers"
+                  />
+                </TabsContent>
+                <TabsContent value="nft">
+                  <Code text={plan.data.nft} name="nftables rules" label={ifaces} />
+                </TabsContent>
+              </div>
             </Tabs>
           )}
         </CardContent>

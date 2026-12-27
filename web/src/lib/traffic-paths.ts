@@ -2,7 +2,7 @@ import { awayText } from "@/components/peer-status"
 import type { AppState, Network, Peer, Status } from "@/lib/api"
 import { type Way, wayOf } from "@/lib/access"
 import { listText } from "@/lib/format"
-import { allows, lateFor, type Links, pairKey } from "@/lib/links"
+import { allows, type Links, stillLate } from "@/lib/links"
 
 // Where the traffic of a whole network can go: the internet, its own peers, and the other networks with
 // the LANs behind their peers. This is what the VPS does; a peer's own AllowedIPs can leave things out.
@@ -94,7 +94,7 @@ export function internetOf(state: State, n: Network, status?: Status): Internet 
 }
 
 /**
- * What a link still waits for, if it is one of the new ones (as pairKey writes them), whose devices may have
+ * What a link still waits for, if it is one of the new ones (as the notes on them say), whose devices may have
  * the old config. Devices that send everything into the tunnel know the way already: with one of them on each
  * side, some traffic gets through, and saying otherwise would hide access that is open.
  */
@@ -104,8 +104,7 @@ export function waitsFor(
   a: Network,
   b: Network,
 ): { all: boolean; text: string } | undefined {
-  if (!newLinks.includes(pairKey(a.id, b.id))) return
-  const peers = lateFor(state.peers, a.id, b.id)
+  const peers = stillLate(state.peers, newLinks, a.id, b.id)
   if (!peers.length) return
   const all = [a, b].some((n) => enabledIn(state, n).every((p) => peers.includes(p)))
   const late = peers.map((p) => p.name)

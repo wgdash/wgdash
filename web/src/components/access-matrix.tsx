@@ -3,6 +3,7 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   CheckIcon,
+  ClockIcon,
   GlobeIcon,
   MinusIcon,
   MonitorSmartphoneIcon,
@@ -10,20 +11,26 @@ import {
   RefreshCwIcon,
   RouterIcon,
   ServerIcon,
+  TriangleAlertIcon,
+  UnplugIcon,
   XIcon,
   type LucideIcon,
 } from "lucide-react"
 
 import { InternetBadge } from "@/components/peer-badges"
 import { usePeerDialogs } from "@/components/peer-dialog"
+import { awayText } from "@/components/peer-status"
+import { ExitButton, type ExitSwitch, textLink } from "@/components/traffic-map"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { changes, type Fix, reason, type Reason, type Way, wayOf } from "@/lib/access"
-import type { AppState, Network, Peer } from "@/lib/api"
-import { setWay } from "@/lib/links"
+import { changes, describeChanges, describeLans, type Fix, reason, type Reason, type Way, wayOf } from "@/lib/access"
+import type { AppState, Network, Peer, Status } from "@/lib/api"
+import { listText } from "@/lib/format"
+import { learnsRoutes, pairKey, setWay, waiting } from "@/lib/links"
+import { internetOf, isEmpty, publicIn } from "@/lib/traffic-paths"
 import { cn } from "@/lib/utils"
 
 const MARKS: Record<Way, { icon: LucideIcon; tone: string; legend: string; label: (a: string, b: string) => string }> =
@@ -80,9 +87,6 @@ function useNews(peers: Peer[]): Map<string, "gained" | "lost"> {
  */
 export const behindNames = "before:absolute before:inset-x-0 before:inset-y-px before:-z-10"
 
-/** For a table's wrapper: what gets the focus in it does not end up behind the header of the page. */
-export const clearOfHeader = "[&_button]:scroll-mt-[calc(var(--app-header,0px)+0.75rem)]"
-
 /** With more peers than this, the table gets a scroll area of its own. */
 const MANY = 12
 
@@ -110,11 +114,22 @@ export function AccessMatrix({
   onAllow,
   onPoint,
   pending,
+  status,
+  exits,
+  undo,
+  onFollow,
 }: {
   state: AppState
+  /** Who is connected. Without it, the answers say nothing about that. */
+  status?: Status
+  exits: ExitSwitch
+  /** The link that was just opened, and how to close it again. */
+  undo?: { from: string; to: string; run: () => void }
+  /** Shows this network on the map. */
+  onFollow: (network: string) => void
   /** What the network link someone is pointing at would change. */
   preview?: ReturnType<typeof changes>
-  /** Links whose devices may still have the old config, as pairKey writes them. */
+  /** The notes on links whose devices may still have the old config. */
   newLinks: string[]
   onAllow: (from: Network, to: Network) => void
   /** Someone points at a button that would open this link, or no longer does. */
@@ -139,6 +154,32 @@ export function AccessMatrix({
     .map((n) => ({ net: n, size: peers.filter((p) => p.network_id === n.id).length }))
     .filter((g) => g.size > 0)
   const named = groups.length > 1
+  /** What is wrong with the internet of a peer, and which peer has to be turned on for it. */
+  const troubleWith = (p: Peer) => {
+    const net = state.networks.find((n) => n.id === p.network_id)
+    if (!net || p.no_internet || !["exit", "blocked"].includes(p.internet)) return
+    const { fault, away, text, exit } = internetOf(state, net, status)
+    // like the badge it stands for: "via" fits where "blocked" does not
+    return fault || away ? { text: text.replace(/^Through/, "via").replace(/^Blocked/, "blocked"), exit } : undefined
+  }
+  const troubled = state.networks.filter((n) => peers.some((p) => p.network_id === n.id && troubleWith(p)))
+  const exposed = state.networks.flatMap((n) => publicIn(state, n)).map((p) => p.name)
+  const off = state.peers.filter((p) => !p.enabled).map((p) => p.name)
+  const missing = [
+    off.length > 0 && `${listText(off.length > 5 ? [...off.slice(0, 4), `${off.length - 4} more`] : off)} (turned off)`,
+    ...state.networks.filter((n) => isEmpty(state, n)).map((n) => `${n.name} (no active peers)`),
+  ].filter(Boolean)
+  // what is allowed but can't work now: the mark says it is allowed, a small sign that it has to wait
+  const gone = new Map(peers.map((p) => [p.id, awayText(p, status)]))
+  const waits = waiting(peers.filter(learnsRoutes), newLinks)
+  const isLate = (from: Peer, to: Peer) => {
+    const late = waits.size > 0 && waits.get(pairKey(from.network_id, to.network_id))
+    return late && (late.has(from.id) || late.has(to.id))
+  }
+  const signs = [
+    [...gone.values()].some(Boolean) && { icon: UnplugIcon, legend: "not connected lately" },
+    waits.size > 0 && { icon: ClockIcon, legend: "waits for a new config" },
+  ].filter((s) => !!s)
   const news = useNews(peers)
   const grid = React.useRef<HTMLTableElement>(null)
   // by id, so the answer follows its peers when the list changes
@@ -148,7 +189,7 @@ export function AccessMatrix({
 
   const a = asked && peers.find((p) => p.id === asked[0])
   const b = asked && peers.find((p) => p.id === asked[1])
-  const why = a && b ? reason(state, a, b, newLinks) : undefined
+  const why = a && b ? reason(state, a, b, newLinks, status) : undefined
   // the one mark that Tab stops at; from there, the arrow keys go on
   const at = cursor[0] < peers.length && cursor[1] < peers.length && cursor[0] !== cursor[1] ? cursor : [0, 1]
 
@@ -163,6 +204,11 @@ export function AccessMatrix({
     const next = grid.current?.querySelector<HTMLElement>(`[data-cell="${r}-${c}"]`)
     next?.focus({ preventScroll: true })
     next?.scrollIntoView({ block: "nearest", inline: "nearest" })
+    // nothing to focus after the last mark, but there is more to read
+    if (!next && c >= peers.length) {
+      const box = grid.current?.parentElement
+      box?.scrollTo({ left: box.scrollWidth })
+    }
   }
   /** Back to the mark the answer belongs to. */
   const focusAsked = () => grid.current?.querySelector<HTMLElement>('[data-cell][aria-pressed="true"]')?.focus()
@@ -177,12 +223,39 @@ export function AccessMatrix({
         </CardDescription>
       </CardHeader>
       <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-4">
+        {(troubled.length > 0 || exposed.length > 0) && (
+          // the columns that say it are the last ones: with many peers they are out of view on any screen
+          <div className="grid gap-1 text-sm wrap-anywhere">
+            {troubled.length > 0 && (
+              <p className="text-warning-text">
+                <TriangleAlertIcon className="mr-1.5 inline size-4 align-[-0.2em]" aria-hidden />
+                Internet trouble in{" "}
+                {troubled.map((n, i) => (
+                  <React.Fragment key={n.id}>
+                    {i > 0 && (i === troubled.length - 1 ? " and " : ", ")}
+                    <button type="button" className={textLink} title="Show on the map" onClick={() => onFollow(n.id)}>
+                      {n.name}
+                    </button>
+                  </React.Fragment>
+                ))}
+              </p>
+            )}
+            {exposed.length > 0 && (
+              <p className="text-public-text">
+                <GlobeIcon className="mr-1.5 inline size-4 align-[-0.2em]" aria-hidden />
+                Open from the internet: {listText(exposed)}
+              </p>
+            )}
+          </div>
+        )}
         <div
           className={cn(
             "@container min-w-0 [&>[data-slot=table-container]]:scroll-pr-3 [&>[data-slot=table-container]]:scroll-pl-48 max-sm:[&>[data-slot=table-container]]:scroll-pl-32",
-            clearOfHeader,
             // a long one scrolls in place, or its headings would be gone after a few rows
-            peers.length > MANY && "[&>[data-slot=table-container]]:max-h-[80svh]",
+            peers.length > MANY &&
+              "[&>[data-slot=table-container]]:max-h-[80svh] [&>[data-slot=table-container]]:scroll-pt-28",
+            // the room for a finger around a button in the last row must not make it scroll
+            peers.length <= MANY && "[&>[data-slot=table-container]]:overflow-y-hidden",
           )}
         >
           <Table
@@ -234,12 +307,19 @@ export function AccessMatrix({
                   >
                     <Tooltip>
                       <TooltipTrigger asChild>
-                        <span className="mx-auto line-clamp-2 w-max max-w-20 cursor-default text-xs whitespace-normal">
-                          {p.name}
+                        <span className="mx-auto block w-max max-w-20 cursor-default text-xs whitespace-normal">
+                          {/* keeps its room, so that nothing moves when a peer comes or goes */}
+                          {status && (
+                            <span className="mb-0.5 flex h-3 justify-center text-muted-foreground" aria-hidden>
+                              {gone.get(p.id) && <UnplugIcon className="size-3" />}
+                            </span>
+                          )}
+                          <span className="line-clamp-2">{p.name}</span>
                         </span>
                       </TooltipTrigger>
                       <TooltipContent>
                         {p.name} · {p.address}
+                        {gone.get(p.id) && ` · ${gone.get(p.id)}`}
                       </TooltipContent>
                     </Tooltip>
                   </TableHead>
@@ -276,7 +356,16 @@ export function AccessMatrix({
                               "p-2 pl-0 text-left align-middle group-hover/row:after:bg-chip",
                             )}
                           >
-                            <div className={cn("font-medium", named && "pl-2")}>{row.name}</div>
+                            <div className={cn("flex items-center gap-1.5 font-medium", named && "pl-2")}>
+                              <span className="min-w-0 flex-1">{row.name}</span>
+                              {status && (
+                                <span className="size-3.5 shrink-0 text-muted-foreground" title={gone.get(row.id)}>
+                                  {gone.get(row.id) && (
+                                    <UnplugIcon className="size-3.5" role="img" aria-label="not connected lately" />
+                                  )}
+                                </span>
+                              )}
+                            </div>
                           </th>
                           {peers.map((col, j) => {
                             if (i === j)
@@ -301,6 +390,8 @@ export function AccessMatrix({
                             const gains = preview?.gained.has(key)
                             const loses = preview?.lost.has(key)
                             const selected = asked?.[0] === row.id && asked[1] === col.id
+                            const late = way !== "none" && isLate(row, col)
+                            const absent = [row, col].filter((p) => gone.get(p.id)).map((p) => p.name)
                             return (
                               <TableCell
                                 key={col.id}
@@ -312,7 +403,13 @@ export function AccessMatrix({
                                   data-cell={`${i}-${j}`}
                                   tabIndex={at[0] === i && at[1] === j ? 0 : -1}
                                   aria-pressed={selected}
-                                  aria-label={label(row.name, col.name)}
+                                  aria-label={[
+                                    label(row.name, col.name),
+                                    late && "waits for a new config",
+                                    way !== "none" && absent.length > 0 && `${listText(absent)} not connected lately`,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(", ")}
                                   onFocus={() => setCursor([i, j])}
                                   onKeyDown={(e) => move(e, i, j)}
                                   onClick={() => {
@@ -329,6 +426,12 @@ export function AccessMatrix({
                                   )}
                                 >
                                   <Icon className="size-4" />
+                                  {late && (
+                                    <ClockIcon
+                                      aria-hidden
+                                      className="absolute right-0 bottom-0 size-3 rounded-full bg-tint-stone text-foreground"
+                                    />
+                                  )}
                                   {news.has(key) && (
                                     <span
                                       aria-hidden
@@ -343,7 +446,17 @@ export function AccessMatrix({
                             )
                           })}
                           <TableCell className={cn("pl-4", netLine)}>
-                            <InternetBadge peer={row} state={state} />
+                            {(() => {
+                              const trouble = troubleWith(row)
+                              // once for the network, not for each of its peers
+                              const first = trouble && peers.find((p) => p.network_id === g.net.id && troubleWith(p))
+                              return (
+                                <span className="grid w-max justify-items-start gap-0.5 text-xs">
+                                  <InternetBadge peer={row} state={state} trouble={trouble?.text} />
+                                  {first === row && <ExitButton exit={trouble?.exit} exits={exits} />}
+                                </span>
+                              )
+                            })()}
                           </TableCell>
                           <TableCell>
                             <div className="flex flex-wrap gap-1">
@@ -381,6 +494,14 @@ export function AccessMatrix({
                                   }}
                                   onPoint={onPoint}
                                   pending={pending}
+                                  onUndo={
+                                    undo?.from === a.network_id && undo.to === b.network_id
+                                      ? () => {
+                                          focusAsked()
+                                          undo.run()
+                                        }
+                                      : undefined
+                                  }
                                   onClose={() => {
                                     focusAsked()
                                     setAsked(null)
@@ -405,7 +526,23 @@ export function AccessMatrix({
                 <Icon className={cn("size-3.5", tone)} aria-hidden /> {legend}
               </li>
             ))}
+            {signs.map(({ icon: Icon, legend }) => (
+              <li key={legend} className="flex items-center gap-1">
+                <Icon className="size-3.5" aria-hidden /> {legend}
+              </li>
+            ))}
           </ul>
+        )}
+
+        {missing.length > 0 && (
+          <p className="text-xs wrap-anywhere text-muted-foreground">
+            Not shown: {missing.join(", ")}.{" "}
+            {off.length > 0 && (
+              <button type="button" className={textLink} onClick={() => (location.hash = "peers")}>
+                Go to Peers
+              </button>
+            )}
+          </p>
         )}
 
         {/* there from the start, so that screen readers notice when it is filled */}
@@ -425,14 +562,16 @@ const WIRE = 84
 const STOPS = { start: 0, vps: TILE + WIRE, end: 2 * (TILE + WIRE) }
 
 /** The way from one peer to the other, as far as a connection gets. */
-function Way({ a, b, stop, late }: { a: Peer; b: Peer } & Pick<Reason, "stop" | "late">) {
+function Way({ a, b, stop, late, away }: { a: Peer; b: Peer } & Pick<Reason, "stop" | "late" | "away">) {
+  // allowed, but nothing gets through now
+  const waits = !stop && late.length + away.length > 0
   const far = stop ? STOPS[stop] : STOPS.end
   const path = `M${TILE / 2} ${TILE / 2}H${far + TILE / 2}`
   const icon = (p: Peer) => (p.routed_subnets.length ? RouterIcon : MonitorSmartphoneIcon)
   const tiles = [
-    { key: "start" as const, icon: icon(a), label: a.name, late: late.includes(a) },
-    { key: "vps" as const, icon: ServerIcon, label: "VPS", late: false },
-    { key: "end" as const, icon: icon(b), label: b.name, late: late.includes(b) },
+    { key: "start" as const, icon: icon(a), label: a.name, late: late.includes(a), away: away.includes(a) },
+    { key: "vps" as const, icon: ServerIcon, label: "VPS", late: false, away: false },
+    { key: "end" as const, icon: icon(b), label: b.name, late: late.includes(b), away: away.includes(b) },
   ]
   return (
     <div aria-hidden className="relative h-14 shrink-0" style={{ width: STOPS.end + TILE }}>
@@ -446,14 +585,17 @@ function Way({ a, b, stop, late }: { a: Peer; b: Peer } & Pick<Reason, "stop" | 
         {far > 0 && (
           <path
             d={path}
-            // open, but nothing gets through before the devices have their new config
-            {...(late.length ? { strokeDasharray: "4 4" } : { pathLength: 1, strokeDasharray: "1 1" })}
+            // open, but nothing gets through before the devices are there, with their new config
+            {...(waits ? { strokeDasharray: "4 4" } : { pathLength: 1, strokeDasharray: "1 1" })}
             strokeWidth={2.5}
-            className={cn(!late.length && "animate-travel-line", stop ? "stroke-warning-text" : "stroke-success-text")}
+            className={cn(
+              !waits && "animate-travel-line",
+              stop || away.length ? "stroke-warning-text" : "stroke-success-text",
+            )}
           />
         )}
       </svg>
-      {far > 0 && !late.length && (
+      {far > 0 && !waits && (
         <span
           className={cn(
             "absolute top-0 left-0 size-2.5 animate-deliver rounded-full",
@@ -462,14 +604,19 @@ function Way({ a, b, stop, late }: { a: Peer; b: Peer } & Pick<Reason, "stop" | 
           style={{ offsetPath: `path("${path}")` }}
         />
       )}
-      {tiles.map(({ key, icon: Icon, label, late: waits }) => (
+      {tiles.map(({ key, icon: Icon, label, late: old, away: gone }) => (
         <span key={key} className="absolute top-0 text-xs" style={{ left: STOPS[key] }}>
           <span className="relative flex size-9 items-center justify-center rounded-lg bg-background">
             <Icon className="size-4.5" />
-            {!stop && !late.length && key === "end" && (
+            {!stop && !waits && key === "end" && (
               <span className="absolute inset-0 animate-arrive rounded-lg ring-2 ring-success-text" />
             )}
-            {waits && (
+            {gone && stop !== key && (
+              <span className="absolute -top-1.5 -right-1.5 flex size-4.5 animate-arrive items-center justify-center rounded-full bg-warning-text text-background">
+                <UnplugIcon className="size-3" strokeWidth={2.5} />
+              </span>
+            )}
+            {old && !gone && (
               <span className="absolute -top-1.5 -right-1.5 flex size-4.5 animate-arrive items-center justify-center rounded-full bg-foreground text-background">
                 <RefreshCwIcon className="size-3" strokeWidth={2.5} />
               </span>
@@ -507,6 +654,7 @@ function Answer({
   onAllow,
   onPoint,
   pending,
+  onUndo,
   onClose,
 }: {
   a: Peer
@@ -516,6 +664,8 @@ function Answer({
   onAllow: (from: Network, to: Network) => void
   onPoint: (link: [from: string, to: string] | null) => void
   pending: boolean
+  /** Closes the link again that was just opened here. */
+  onUndo?: () => void
   onClose: () => void
 }) {
   const dialogs = usePeerDialogs()
@@ -529,7 +679,7 @@ function Answer({
   React.useEffect(() => () => onPoint(null), [onPoint])
   const link = why.fixes.find((f) => f.kind === "link")
   // the question was about two peers, the button is about two networks
-  const opens = link && changes(state, setWay(state, link.from.id, link.to.id, true)).gained.size
+  const would = link && changes(state, setWay(state, link.from.id, link.to.id, true))
   const scope = React.useId()
   const button = (fix: Fix): { key: string; label: React.ReactNode; title?: string; onClick: () => void } => {
     switch (fix.kind) {
@@ -545,6 +695,12 @@ function Answer({
           ),
           title: `Lets every peer in “${fix.from.name}” connect to “${fix.to.name}”`,
           onClick: () => onAllow(fix.from, fix.to),
+        }
+      case "config":
+        return {
+          key: fix.peer.id,
+          label: `Show config of ${fix.peer.name}`,
+          onClick: () => dialogs.showConfig(fix.peer.id),
         }
       case "peer":
         return {
@@ -579,7 +735,7 @@ function Answer({
       className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl bg-sunk p-4"
     >
       {/* a new answer, or the same question with a new one, plays its way again */}
-      <Way key={`${a.id}>${b.id}${why.way}${why.stop}${why.late.length}`} a={a} b={b} stop={why.stop} late={why.late} />
+      <Way key={`${a.id}>${b.id}${why.way}${why.stop}${why.late.length}${why.away.length}`} a={a} b={b} {...why} />
       <div className="grid min-w-0 flex-1 basis-64 gap-2">
         <div className="flex items-start gap-2">
           <p className="min-w-0 flex-1 py-1.5 text-sm wrap-anywhere">{why.text}</p>
@@ -587,8 +743,13 @@ function Answer({
             <XIcon />
           </Button>
         </div>
-        {why.fixes.length > 0 && (
+        {(why.fixes.length > 0 || onUndo) && (
           <div className="flex flex-wrap items-center gap-2">
+            {onUndo && (
+              <Button size="sm" variant="outline" disabled={pending} onClick={onUndo}>
+                Undo
+              </Button>
+            )}
             {why.fixes.map((fix) => {
               const { key, label, title, onClick } = button(fix)
               const points: React.ComponentProps<"button"> =
@@ -618,9 +779,11 @@ function Answer({
             })}
           </div>
         )}
-        {opens !== undefined && (
-          <p id={scope} className="text-sm text-muted-foreground">
-            {opens ? `Allow opens ${opens} connection${opens > 1 ? "s" : ""}.` : "Allow opens nothing on its own."}
+        {would && (
+          <p id={scope} className="text-sm wrap-anywhere text-muted-foreground">
+            {would.gained.size
+              ? `${describeChanges(state, would)} ${describeLans(state, would)}`
+              : "Allow opens nothing on its own."}
           </p>
         )}
       </div>

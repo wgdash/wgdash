@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
-import { atOnce, changes, describeChanges, reachesWith, reason } from "@/lib/access"
-import type { Network, Peer } from "@/lib/api"
+import { atOnce, changes, describeChanges, describeLans, reachesWith, reason, withLinks } from "@/lib/access"
+import type { Network, Peer, Status } from "@/lib/api"
 import { type Links, setWay } from "@/lib/links"
 
 const net = (id: string, over: Partial<Network> = {}) => ({ id, name: id, isolate: false, ...over }) as Network
@@ -34,6 +34,68 @@ const base = () => [
 ]
 const nets = [net("main"), net("atios"), net("knx", { isolate: true })]
 
+describe("describeLans", () => {
+  const lan = (id: string, over: Partial<Peer> = {}) =>
+    base().map((p) => (p.id === id ? { ...p, routed_subnets: ["192.168.1.0/24"], ...over } : p))
+  const links: Links = { links: [], one_way: [] }
+  const open = (peers: Peer[]) => {
+    const s = setup(nets, peers, links)
+    return [s, changes(s, setWay(s, "main", "atios", true))] as const
+  }
+
+  it("names the LANs that a link opens as well", () => {
+    expect(describeLans(...open(lan("jeho")))).toBe("The LAN behind jeho (192.168.1.0/24) would open too.")
+    expect(describeLans(...open(lan("jeho")), true)).toBe("The LAN behind jeho (192.168.1.0/24) is open to them too.")
+  })
+  it("leaves out LANs on the side that connects, of other networks, and of peers that are off", () => {
+    expect(describeLans(...open(lan("mac")))).toBe("")
+    expect(describeLans(...open(lan("roin")))).toBe("")
+    expect(describeLans(...open(lan("jeho", { enabled: false })))).toBe("")
+  })
+  it("says which ones close", () => {
+    const s = setup(nets, lan("jeho"), oneWay)
+    expect(describeLans(s, changes(s, links))).toBe("The LAN behind jeho (192.168.1.0/24) would close too.")
+  })
+})
+
+describe("withLinks", () => {
+  it("has who reaches whom at once, not only the links", () => {
+    const s = setup(nets, base(), { links: [], one_way: [] })
+    const t = withLinks(s, setWay(s, "main", "atios", true))
+    expect(reason(t, t.peers[0], t.peers[1]).text).toContain("mac can connect to jeho")
+    // the old state stays as it was
+    expect(reason(s, s.peers[0], s.peers[1]).way).toBe("none")
+  })
+})
+
+describe("reason, with who is connected", () => {
+  const peers = [
+    peer("mac", "main", "10.8.0.2", { public_key: "k-mac", keepalive: 25 }),
+    peer("jeho", "atios", "10.9.0.2", { public_key: "k-jeho", keepalive: 25 }),
+    peer("nas", "atios", "10.9.0.4", { public_key: "k-nas", keepalive: 0 }),
+  ]
+  const s = setup(nets, peers, oneWay)
+  const status = {
+    now: 10_000,
+    peers: { "k-mac": { handshake: 9990 }, "k-nas": { handshake: 2800 } },
+  } as unknown as Status
+
+  it("says that an allowed peer is not there", () => {
+    const r = reason(s, peers[0], peers[1], [], status)
+    expect(r).toMatchObject({ way: "forth", away: [{ id: "jeho" }] })
+    expect(r.text).toBe("mac can connect to jeho, which can only reply. jeho has never connected.")
+  })
+  it("does not call a peer disconnected that only sends no keepalive", () => {
+    expect(reason(s, peers[0], peers[2], [], status).text).toContain("nas was last seen 2h ago.")
+    const kept = { ...peers[2], keepalive: 25 }
+    expect(reason(s, peers[0], kept, [], status).text).toContain("nas is not connected, last seen 2h ago.")
+  })
+  it("says it after what the links say, and nothing as long as nobody knows", () => {
+    expect(reason(s, peers[1], peers[0], [], status).text).toMatch(/No link from atios to main\. jeho has never/)
+    expect(reason(s, peers[0], peers[1])).toMatchObject({ away: [] })
+  })
+})
+
 describe("reason", () => {
   const s = setup(nets, base(), oneWay)
   const [mac, jeho, janick, roin, pve] = s.peers
@@ -55,6 +117,7 @@ describe("reason", () => {
     const linked = ["atios|main"]
     expect(reason(t, mac, jeho).late).toEqual([])
     expect(reason(t, mac, jeho, linked).text).toContain("Both need their new config first.")
+    expect(reason(t, mac, jeho, linked).fixes).toMatchObject([{ kind: "config" }, { kind: "config" }])
     // a list made by hand has the address already
     expect(reason(t, mac, janick, linked).text).toContain("mac needs its new config first.")
     // within one network nothing is new

@@ -167,7 +167,7 @@ export function MikroTikExport({
       </Field>
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <Field label="New interface" hint="Must not exist yet.">
+        <Field label="Interface" hint="A new one, or the one this peer has already.">
           <Input className="font-mono" value={o.iface} onChange={(e) => set("iface", e.target.value)} />
         </Field>
         <Field label="Local listen port" hint="One that your other WireGuard interfaces don't use.">

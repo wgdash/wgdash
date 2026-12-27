@@ -163,6 +163,8 @@
     /* the page never jumps sideways when a scrollbar appears, e.g. between a short and a long tab */
     scrollbar-gutter: stable;
     scroll-behavior: smooth;
+    /* what gets the focus, or is scrolled to, does not end up behind the sticky header */
+    scroll-padding-top: calc(var(--app-header, 0px) + 0.75rem);
   }
   body {
     @apply bg-background text-foreground antialiased;

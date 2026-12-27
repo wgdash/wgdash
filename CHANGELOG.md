@@ -7,6 +7,13 @@ running version's section afterward.
 
 - The project moved to [github.com/wgdash/wgdash](https://github.com/wgdash/wgdash). The installer, `wgdash update`, the update check and the links in the dashboard now use the new address. Older versions keep updating: GitHub forwards the old address. If you saved the install command in a script, replace `9zigen/wgdash` with `wgdash/wgdash`.
 - **Traffic paths is a map now.** Select a network under **Routing → Traffic paths** and follow its traffic through the VPS to the internet, the other networks and the LANs behind their peers, and see what the internet can reach. Point at a box in **Network links** and the map shows the line that would open or close. On a wide screen, the map stands beside the boxes when both fit. An exit peer that is turned on but not connected is marked, with when it was last seen.
+- **The access matrix knows who is connected.** The answer to a mark says when one of the two peers is not there, a broken internet exit is amber and can be turned on right there, and a line below names the peers and networks that are not shown.
+- What a changed link does, with **Undo**, now stands below the boxes in **Network links** instead of in a message on top of them. Devices that need their new config are listed one by one, with a button that shows it and one that marks it as installed, which can be undone.
+- **Before you link networks, the page names the LANs that open with the link.** A link always covered the LANs behind the peers of the other network; now the preview, the answer in the matrix and the result say so.
+- The access matrix marks peers that are not connected and connections that wait for a new config. Above it stand the networks with internet trouble and the peers that are open from the internet.
+- **Applied plan** is folded by interface, under the name of its network, with buttons to copy. It says when the host may differ: in dry-run mode, and after an apply with errors.
+- When you move through a page with the keyboard, the focused control no longer hides behind the header.
+- If the applied plan can't be loaded, the page says so instead of "WAN interface: (none)".
 - Ticking a box in **Network links** with the keyboard keeps the focus on that box.
 - In Safari, a checkbox no longer jumps up when you tick it.
 - The highlight in the access matrix follows the mouse at once, also with many peers.

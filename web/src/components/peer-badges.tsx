@@ -1,5 +1,13 @@
 import * as React from "react"
-import { GlobeIcon, HouseIcon, RouteIcon, WifiIcon, WifiOffIcon, CircleSlashIcon } from "lucide-react"
+import {
+  GlobeIcon,
+  HouseIcon,
+  RouteIcon,
+  WifiIcon,
+  WifiOffIcon,
+  CircleSlashIcon,
+  TriangleAlertIcon,
+} from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -90,7 +98,14 @@ export function RoutingBadges({ peer: p }: { peer: Peer }) {
   )
 }
 
-export function InternetBadge({ peer: p, state }: { peer: Peer; state: AppState }) {
+/** `trouble`: what is wrong with the way this peer's internet takes, if anything is. */
+export function InternetBadge({ peer: p, state, trouble }: { peer: Peer; state: AppState; trouble?: string }) {
+  if (trouble)
+    return (
+      <Badge variant="warning">
+        <TriangleAlertIcon /> {trouble}
+      </Badge>
+    )
   switch (p.internet) {
     case "vps":
       return (
@@ -115,7 +130,7 @@ export function InternetBadge({ peer: p, state }: { peer: Peer; state: AppState 
       )
     case "blocked":
       return (
-        <Badge variant="outline" className="text-muted-foreground">
+        <Badge variant="outline" className="text-muted-foreground" title="Its internet access is switched off.">
           <CircleSlashIcon /> blocked
         </Badge>
       )

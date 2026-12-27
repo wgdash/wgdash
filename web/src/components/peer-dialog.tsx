@@ -1335,7 +1335,7 @@ function ConnectionLine({
         )}
         {up && (
           <Button size="sm" variant="outline" className="ml-auto h-7" onClick={onDone}>
-            Done
+            Close
           </Button>
         )}
       </div>

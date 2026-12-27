@@ -50,14 +50,11 @@ export const learnsRoutes = (p: Pick<Device, "effective_routing" | "routed_subne
   // a gateway that masquerades lists the networks it translates in its config, even in full tunnel
   p.effective_routing === "split" || (p.effective_routing === "full" && p.site_nat && p.routed_subnets.length > 0)
 
-/**
- * What is left to do on devices that don't know the way to a new network yet. A message that goes
- * away by itself keeps the list short; one that stays names every device.
- */
-function reimportHint(peers: Device[], network: string, everyName = false): string {
+/** What is left to do on devices that don't know the way to a new network yet. */
+function reimportHint(peers: Device[], network: string): string {
   const shortList = (of: Device[]) => {
     const names = of.map((p) => p.name)
-    return names.length > 3 && !everyName ? [...names.slice(0, 2), `${names.length - 2} more`] : names
+    return names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names
   }
   const split = shortList(peers.filter(learnsRoutes))
   const custom = shortList(peers.filter((p) => p.effective_routing === "custom"))
@@ -73,13 +70,42 @@ export const lateFor = <P extends Device>(peers: P[], a: string, b: string) =>
     (p) => p.enabled && [a, b].includes(p.network_id) && (learnsRoutes(p) || p.effective_routing === "custom"),
   )
 
-/** What is left to do when networks a and b were just linked. */
-export function newRoutesHint(peers: Device[], a: string, b: string, everyName = false): string {
-  return reimportHint(
-    peers.filter((p) => p.enabled && [a, b].includes(p.network_id)),
-    "the other network",
-    everyName,
-  )
+/** How the notes on new links say that this device has its new config: next to the link, as pairKey writes it. */
+export const doneKey = (link: string, peer: string) => `${link}|${peer}`
+
+/** Those of them that still need it, if the link between a and b is one of the new ones in the notes. */
+export function stillLate<P extends Device & Pick<Peer, "id">>(peers: P[], notes: string[], a: string, b: string): P[] {
+  const key = pairKey(a, b)
+  return notes.includes(key) ? lateFor(peers, a, b).filter((p) => !notes.includes(doneKey(key, p.id))) : []
+}
+
+/** The devices each new link still waits for, by link: what `stillLate` says, for all of them at once. */
+export function waiting(peers: (Device & Pick<Peer, "id">)[], notes: string[]): Map<string, Set<string>> {
+  const all = new Map<string, Set<string>>()
+  for (const key of notes) {
+    const [a, b, done] = key.split("|")
+    if (done || !b) continue
+    const late = stillLate(peers, notes, a, b)
+    if (late.length) all.set(key, new Set(late.map((p) => p.id)))
+  }
+  return all
+}
+
+/** The notes once this device has its new config for these links, without the links no device waits for any more. */
+export function markInstalled(peers: (Device & Pick<Peer, "id">)[], notes: string[], links: string[], peer: string) {
+  const next = [...new Set([...notes, ...links.map((l) => doneKey(l, peer))])]
+  const over = links.filter((l) => {
+    const [a, b] = l.split("|")
+    return !stillLate(peers, next, a, b).length
+  })
+  return { all: next, left: next.filter((k) => !over.some((l) => k === l || k.startsWith(`${l}|`))) }
+}
+
+/** Takes that back. A link that was dropped from the notes returns with the other devices that are done, from `all`. */
+export function unmarkInstalled(notes: string[], all: string[], links: string[], peer: string) {
+  const back = links.flatMap((l) => all.filter((k) => k === l || k.startsWith(`${l}|`)))
+  const undone = links.map((l) => doneKey(l, peer))
+  return [...new Set([...notes, ...back])].filter((k) => !undone.includes(k))
 }
 
 /** What is left to do on the other devices when a peer in this network gets these LANs behind it. */

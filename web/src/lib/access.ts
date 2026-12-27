@@ -1,5 +1,7 @@
-import type { AppState, Network, Peer } from "@/lib/api"
-import { allows, lateFor, learnsRoutes, type Links, pairKey } from "@/lib/links"
+import { listText } from "@/lib/format"
+import { awayText } from "@/components/peer-status"
+import type { AppState, Network, Peer, Status } from "@/lib/api"
+import { allows, lateFor, learnsRoutes, type Links, stillLate } from "@/lib/links"
 import { isInside } from "@/lib/prefix"
 
 // Which peer can open connections to which, and why not. The server works this out as well (mayOpen
@@ -30,6 +32,8 @@ export const reachesWith = (state: State, links: Links, a: Peer, b: Peer) =>
 export type Fix =
   /** Let one network connect to another. */
   | { kind: "link"; from: Network; to: Network }
+  /** The device needs the config that this peer has now. */
+  | { kind: "config"; peer: Peer }
   /** The peer's own list has to change. */
   | { kind: "peer"; peer: Peer }
   /** The network isolates its peers. */
@@ -41,26 +45,43 @@ export interface Reason {
   stop?: "start" | "vps" | "end"
   /** Peers that need their new config before the connection works. */
   late: Peer[]
+  /** Peers that are not there to connect, or to answer. */
+  away: Peer[]
   text: string
   fixes: Fix[]
 }
 
 /**
  * Why the first peer can or can't connect to the second, and what would change that. The new links
- * are those whose devices may still have the old config, as pairKey writes them.
+ * are those whose devices may still have the old config, as the notes on them say.
  */
-export function reason(state: State & Links, a: Peer, b: Peer, newLinks: string[] = []): Reason {
+export function reason(state: State & Links, a: Peer, b: Peer, newLinks: string[] = [], status?: Status): Reason {
   const way = wayOf(a.reaches.includes(b.id), b.reaches.includes(a.id))
+  const away = [a, b].filter((p) => awayText(p, status))
+  // what is allowed comes first: that is what the matrix shows, and what can be changed here
+  const absent = away.map((p) => {
+    const since = awayText(p, status)!
+    if (since.startsWith("never")) return `${p.name} has never connected.`
+    // one that sends no keepalive may only be quiet
+    return p.keepalive ? `${p.name} is not connected, ${since}.` : `${p.name} was ${since}.`
+  })
   if (way === "both" || way === "forth") {
-    const late = newLinks.includes(pairKey(a.network_id, b.network_id)) ? [a, b].filter(learnsRoutes) : []
+    const late = stillLate([a, b], newLinks, a.network_id, b.network_id).filter(learnsRoutes)
     const text = [
       way === "both"
         ? `${a.name} and ${b.name} can connect to each other.`
         : `${a.name} can connect to ${b.name}, which can only reply.`,
       late.length === 1 && `${late[0].name} needs its new config first.`,
       late.length === 2 && "Both need their new config first.",
+      ...absent,
     ]
-    return { way, late, text: text.filter(Boolean).join(" "), fixes: [] }
+    return {
+      way,
+      late,
+      away,
+      text: text.filter(Boolean).join(" "),
+      fixes: late.map((peer) => ({ kind: "config", peer })),
+    }
   }
 
   const from = networkOf(state, a)
@@ -92,10 +113,12 @@ export function reason(state: State & Links, a: Peer, b: Peer, newLinks: string[
     way,
     stop,
     late: [],
+    away,
     text: [
       way === "back" ? `${a.name} can only reply to ${b.name}.` : `${a.name} and ${b.name} can't reach each other.`,
       ...because,
       fixes.length > 1 && `Needs ${fixes.length === 2 ? "both" : "all"} changes.`,
+      ...absent,
     ]
       .filter(Boolean)
       .join(" "),
@@ -115,6 +138,37 @@ export function changes(state: State & Links, next: Links): { gained: Set<string
     }
   return { gained, lost }
 }
+
+/**
+ * The LANs that open or close along with these connections, in a sentence, or nothing. The server lets a link
+ * into everything behind the peers of a network, so this counts also while a device waits for its new config.
+ */
+export function describeLans(state: State, { gained, lost }: ReturnType<typeof changes>, done = false): string {
+  const ids = new Set([...(gained.size ? gained : lost)].map((k) => k.split(">")[1]))
+  const sites = state.peers.filter((p) => ids.has(p.id) && p.routed_subnets?.length)
+  if (!sites.length) return ""
+  const names = sites.map((p) => `${p.name} (${p.routed_subnets.join(", ")})`)
+  const list = listText(names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names)
+  const many = sites.length > 1
+  const what = gained.size
+    ? done
+      ? `${many ? "are" : "is"} open to them too`
+      : "would open too"
+    : done
+      ? `${many ? "are" : "is"} closed to them too`
+      : "would close too"
+  return `The LAN${many ? "s" : ""} behind ${list} ${what}.`
+}
+
+/** What changed links do right away, before the server says so: who reaches whom, as it will work it out. */
+export const withLinks = <S extends State>(state: S, next: Links) => ({
+  ...state,
+  ...next,
+  peers: state.peers.map((a) => ({
+    ...a,
+    reaches: state.peers.filter((b) => reachesWith(state, next, a, b)).map((b) => b.id),
+  })),
+})
 
 /** Only what works at once: without the devices that need a new config for the link between these networks. */
 export function atOnce(state: State, { gained, lost }: ReturnType<typeof changes>, a: string, b: string) {

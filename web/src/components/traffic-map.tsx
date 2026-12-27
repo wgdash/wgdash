@@ -10,11 +10,10 @@ import {
   UserLockIcon,
   type LucideIcon,
 } from "lucide-react"
-import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { api, type AppState, type Network, type Peer, type Status, useApiMutation } from "@/lib/api"
+import type { AppState, Network, Peer, Status } from "@/lib/api"
 import type { Links } from "@/lib/links"
 import {
   describePaths,
@@ -58,11 +57,8 @@ const previewOf = (is: Standing, from: string) =>
         : `${from} could no longer connect`
 
 /** A link in small text, with room for a finger around it. */
-const textLink =
+export const textLink =
   "relative min-h-6 link after:absolute after:-inset-x-2 after:inset-y-0 pointer-coarse:after:-inset-y-2.5"
-
-/** For what gets the focus from a button that goes away: not behind the header of the page. */
-const belowHeader = "scroll-mt-[calc(var(--app-header,0px)+0.75rem)]"
 
 /** What is wrong with the internet of a network, in a few words. */
 const troubleOf = ({ fault, away }: Internet) => (fault ? "Internet blocked" : away ? `Exit ${away}` : undefined)
@@ -200,6 +196,30 @@ function Tile({ icon: Icon, className, ...props }: { icon: LucideIcon } & React.
   )
 }
 
+/** Turning on the exit peer of a network, for every place on the page that offers it, and taking that back. */
+export interface ExitSwitch {
+  set: (peer: Peer, enabled: boolean) => void
+  /** The one that was just turned on here. */
+  justOn?: string
+  pending: boolean
+}
+
+/** One button for both, so that it keeps the focus. Nothing, if there is nothing to turn on or to take back. */
+export function ExitButton({ exit, exits }: { exit?: Peer; exits: ExitSwitch }) {
+  if (!exit || (exit.enabled && exits.justOn !== exit.id)) return null
+  return (
+    <button
+      type="button"
+      className={textLink}
+      aria-disabled={exits.pending}
+      onClick={() => exits.pending || exits.set(exit, !exit.enabled)}
+    >
+      {exit.enabled ? "Undo" : `Turn on ${exit.name}`}
+      {exit.enabled && <span className="sr-only">: turn off {exit.name} again</span>}
+    </button>
+  )
+}
+
 export function TrafficMap({
   state,
   shown,
@@ -207,14 +227,16 @@ export function TrafficMap({
   newLinks,
   preview,
   status,
+  exits,
 }: {
+  exits: ExitSwitch
   state: AppState
   /** Who is connected. Without it, the map says nothing about that. */
   status?: Status
   /** The network to follow. The first one, as long as nobody picked one. */
   shown: string | null
   onShow: (network: string) => void
-  /** Links whose devices may still have the old config, as pairKey writes them. */
+  /** The notes on links whose devices may still have the old config. */
   newLinks: string[]
   /** The network link someone is pointing at, and how the links would be then. */
   preview?: {
@@ -226,29 +248,6 @@ export function TrafficMap({
   }
 }) {
   const id = React.useId()
-  const setEnabled = useApiMutation((v: { peer: Peer; enabled: boolean }) =>
-    api("PATCH", `/api/peers/${v.peer.id}`, { enabled: v.enabled }),
-  )
-  const turnOn = (peer: Peer) =>
-    setEnabled.mutate(
-      { peer, enabled: true },
-      {
-        onError: (e) => toast.error(e.message),
-        onSuccess: (r) => {
-          // that it didn't work on the host has a message of its own
-          if ("apply_errors" in r && r.apply_errors?.length) return
-          toast.success(`${peer.name} turned on`, {
-            description: "Its network has internet once it connects.",
-            duration: 10000,
-            position: "bottom-left",
-            action: {
-              label: "Undo",
-              onClick: () => setEnabled.mutate({ peer, enabled: false }, { onError: (e) => toast.error(e.message) }),
-            },
-          })
-        },
-      },
-    )
   const nets = state.networks
   const [pointed, setPointed] = React.useState<string | null>(null)
   const [unfolded, setUnfolded] = React.useState(false)
@@ -341,6 +340,7 @@ export function TrafficMap({
   const isPublic = publicIn(state, net).length > 0
   const others = nets.flatMap((n) => (n === net ? [] : publicIn(state, n).map((p) => `${p.name} (${n.name})`)))
   const internet = internetOf(state, net, status)
+  const trouble = troubleOf(internet)
   // By the links as they are: pointing at one takes it out of the pile, but must not unfold the others.
   const closed = ways.filter(({ n }) => standing(state, net, n) === "none")
   const folds = closed.length > FEW
@@ -492,15 +492,13 @@ export function TrafficMap({
                 data-followed={(n.id === net.id && n.id !== picked.id) || undefined}
                 onPointerEnter={(e) => e.pointerType === "mouse" && setPointed(n.id)}
                 // the picked one stays marked while the mouse, or a network link, shows another
-                className={cn(
-                  "group relative grid cursor-pointer gap-0.5 rounded-xl bg-raised px-3 py-2.5 text-sm has-checked:bg-foreground has-checked:text-background has-focus-visible:ring-2 has-focus-visible:ring-ring has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-tint-mint data-followed:bg-background data-followed:inset-ring-2 data-followed:inset-ring-foreground/70",
-                  belowHeader,
-                )}
+                className="group relative grid cursor-pointer gap-0.5 rounded-xl bg-raised px-3 py-2.5 text-sm has-checked:bg-foreground has-checked:text-background has-focus-visible:ring-2 has-focus-visible:ring-ring has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-tint-mint data-followed:bg-background data-followed:inset-ring-2 data-followed:inset-ring-foreground/70"
               >
                 <input
                   type="radio"
                   name={id}
-                  className="sr-only"
+                  // as tall as the box: this is what the browser scrolls to when it gets the focus
+                  className="absolute inset-0 size-full cursor-pointer appearance-none opacity-0"
                   checked={n.id === picked.id}
                   aria-describedby={`${id}-${n.id}`}
                   onChange={() => onShow(n.id)}
@@ -537,7 +535,7 @@ export function TrafficMap({
                 data-from={net.id}
                 aria-label="Network to follow"
                 aria-describedby={`${id}-select`}
-                className={cn("w-full data-[size=default]:h-11", belowHeader)}
+                className="w-full data-[size=default]:h-11"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -590,7 +588,7 @@ export function TrafficMap({
             aria-hidden
             className={cn(
               "absolute flex size-6 -translate-1/2 items-center justify-center rounded-md bg-background",
-              (internet.fault || internet.away) && "text-warning-text",
+              trouble && "text-warning-text",
             )}
             style={{
               left: (ready.vps.x + ready.to.internet.x - GAP) / 2,
@@ -617,36 +615,24 @@ export function TrafficMap({
           name="Internet"
           dim={!internet.open && !isPublic}
           says={
-            internet.fault || internet.away ? (
-              <span className="flex flex-wrap items-center gap-x-2 text-warning-text">
-                <span className="flex items-center gap-1">
-                  <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden /> {internet.text}
-                </span>
-                {internet.fault?.peer && (
-                  <button
-                    type="button"
-                    className={textLink}
-                    disabled={setEnabled.isPending}
-                    onClick={() => {
-                      turnOn(internet.fault!.peer!)
-                      focusPicker()
-                    }}
-                  >
-                    Turn on {internet.fault.peer.name}
-                  </button>
-                )}
-                {internet.fault?.settings && (
-                  <button type="button" className={textLink} onClick={() => (location.hash = "settings")}>
-                    Open Settings
-                  </button>
-                )}
-              </span>
-            ) : (
+            // one element for all of these, so that the button in it keeps the focus
+            <span className={cn("flex flex-wrap items-center gap-x-2", trouble && "text-warning-text")}>
               <span className="flex items-center gap-1">
-                {/* the same mark as on the line */}
-                {internet.exit && <RouteIcon className="size-3.5 shrink-0" aria-hidden />} {internet.text}
+                {trouble ? (
+                  <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden />
+                ) : (
+                  // the same mark as on the line
+                  internet.exit && <RouteIcon className="size-3.5 shrink-0" aria-hidden />
+                )}
+                {internet.text}
               </span>
-            )
+              <ExitButton exit={internet.exit} exits={exits} />
+              {internet.fault?.settings && (
+                <button type="button" className={textLink} onClick={() => (location.hash = "settings")}>
+                  Open Settings
+                </button>
+              )}
+            </span>
           }
         >
           {[

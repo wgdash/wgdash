@@ -1,5 +1,18 @@
+import type { Peer } from "@/lib/api"
 import { describe, expect, it } from "vitest"
-import { allows, describeLink, type Links, newLanHint, newRoutesHint, setWay, takenBy } from "@/lib/links"
+import {
+  allows,
+  describeLink,
+  type Links,
+  doneKey,
+  markInstalled,
+  newLanHint,
+  setWay,
+  stillLate,
+  takenBy,
+  unmarkInstalled,
+  waiting,
+} from "@/lib/links"
 
 const none: Links = { links: [], one_way: [] }
 /** [a to b, b to a] */
@@ -54,34 +67,30 @@ describe("describeLink", () => {
   })
 })
 
-describe("newRoutesHint", () => {
-  const peer = (name: string, effective_routing: "full" | "split" | "custom", over = {}) => ({
-    name,
-    network_id: "a",
-    enabled: true,
-    effective_routing,
-    routed_subnets: [] as string[],
-    site_nat: true,
-    ...over,
-  })
+describe("stillLate", () => {
+  const peer = (name: string, effective_routing: string, over = {}) =>
+    ({
+      id: name,
+      name,
+      network_id: "a",
+      enabled: true,
+      routed_subnets: [],
+      site_nat: true,
+      effective_routing,
+      ...over,
+    }) as unknown as Peer
+  const late = (peers: Peer[], notes = ["a|b"]) => stillLate(peers, notes, "b", "a").map((p) => p.name)
 
-  it("says nothing when every peer already sends everything through the tunnel", () => {
-    expect(newRoutesHint([peer("phone", "full")], "a", "b")).toBe("")
+  it("is nobody when every peer already sends everything through the tunnel", () => {
+    expect(late([peer("phone", "full")])).toEqual([])
   })
-
-  it("names a full-tunnel gateway, whose config lists the networks it masquerades", () => {
+  it("has a full-tunnel gateway, whose config lists the networks it masquerades", () => {
     const lan = { routed_subnets: ["192.168.50.0/24"] }
-    const peers = [peer("proxmox", "full", lan), peer("router", "full", { ...lan, site_nat: false })]
-    expect(newRoutesHint(peers, "a", "b")).toBe("Re-import the config on proxmox.")
+    expect(late([peer("proxmox", "full", lan), peer("router", "full", { ...lan, site_nat: false })])).toEqual([
+      "proxmox",
+    ])
   })
-
-  it("names every peer when asked to", () => {
-    const peers = ["a1", "a2", "a3", "a4"].map((n) => peer(n, "split"))
-    expect(newRoutesHint(peers, "a", "b")).toBe("Re-import the config on a1, a2 and 2 more.")
-    expect(newRoutesHint(peers, "a", "b", true)).toBe("Re-import the config on a1, a2, a3 and a4.")
-  })
-
-  it("names the peers that need a new route", () => {
+  it("has the peers of both networks that need a new route", () => {
     const peers = [
       peer("laptop", "split"),
       peer("camera", "split", { network_id: "b" }),
@@ -89,14 +98,11 @@ describe("newRoutesHint", () => {
       peer("off", "split", { enabled: false }),
       peer("elsewhere", "split", { network_id: "c" }),
     ]
-    expect(newRoutesHint(peers, "a", "b")).toBe(
-      "Re-import the config on laptop and camera. Add the other network to the custom routes of nas.",
-    )
-  })
-
-  it("keeps a long list short", () => {
-    const peers = ["p1", "p2", "p3", "p4", "p5"].map((n) => peer(n, "split"))
-    expect(newRoutesHint(peers, "a", "b")).toBe("Re-import the config on p1, p2 and 3 more.")
+    expect(late(peers)).toEqual(["laptop", "camera", "nas"])
+    // each one can be ticked off by itself
+    expect(late(peers, ["a|b", doneKey("a|b", "laptop")])).toEqual(["camera", "nas"])
+    // not a new link
+    expect(late(peers, ["a|c"])).toEqual([])
   })
 })
 
@@ -145,6 +151,43 @@ describe("newLanHint", () => {
   })
   it("says nothing when no network was added", () => {
     expect(newLanHint(state(), "sites", "pve", [])).toBe("")
+  })
+})
+
+describe("marking a device as installed", () => {
+  const device = (id: string, network_id: string) => ({
+    id,
+    name: id,
+    network_id,
+    enabled: true,
+    effective_routing: "split" as const,
+    routed_subnets: [],
+    site_nat: false,
+  })
+  const peers = [device("hq", "a"), device("exit", "b"), device("till", "c")]
+  const notes = ["a|b", "a|c"]
+
+  it("knows who each link waits for", () => {
+    expect(waiting(peers, [...notes, "a|b|hq"])).toEqual(
+      new Map([
+        ["a|b", new Set(["exit"])],
+        ["a|c", new Set(["hq", "till"])],
+      ]),
+    )
+  })
+  it("forgets a link after its last device, and only that one", () => {
+    const one = markInstalled(peers, notes, ["a|b", "a|c"], "hq")
+    expect(one.left).toEqual(["a|b", "a|c", "a|b|hq", "a|c|hq"])
+    const two = markInstalled(peers, one.left, ["a|b"], "exit")
+    expect(two.left).toEqual(["a|c", "a|c|hq"])
+    expect(waiting(peers, two.all)).toEqual(new Map([["a|c", new Set(["till"])]]))
+  })
+  it("can be taken back, also after the last one, and keeps who else is done", () => {
+    const one = markInstalled(peers, ["a|b"], ["a|b"], "hq")
+    const two = markInstalled(peers, one.left, ["a|b"], "exit")
+    expect(two.left).toEqual([])
+    const back = unmarkInstalled(two.left, two.all, ["a|b"], "exit")
+    expect(waiting(peers, back)).toEqual(new Map([["a|b", new Set(["exit"])]]))
   })
 })
 
