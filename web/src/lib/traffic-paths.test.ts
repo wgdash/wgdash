@@ -104,6 +104,12 @@ describe("exitHelp", () => {
     expect(exitHelp({ ...open, exit, away: "never connected" })).toMatchObject({ config: true })
     expect(exitHelp({ ...open, exit, away: "last seen 2h ago" })).toMatchObject({ config: false })
   })
+  it("does not say that the internet is gone when the exit may only be quiet", () => {
+    const text = (keepalive: number) =>
+      exitHelp({ ...open, exit: { ...exit, keepalive }, away: "last seen 2h ago" })?.text
+    expect(text(25)).toContain("has internet again once jeho connects")
+    expect(text(0)).toContain("may only be quiet")
+  })
   it("says nothing while it works, or for the VPS", () => {
     expect(exitHelp({ ...open, exit })).toBeUndefined()
     expect(exitHelp(open)).toBeUndefined()

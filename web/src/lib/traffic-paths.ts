@@ -100,7 +100,10 @@ export function exitHelp({ exit, away }: Internet): { text: string; config: bool
   return {
     text: config
       ? `Its network has internet once ${exit.name} connects. Install its config on that device.`
-      : `Its network has internet again once ${exit.name} connects. Check that the device is on and online.`,
+      : !exit.keepalive
+        ? // nothing keeps the connection up while there is no traffic
+          `${exit.name} sends no keepalive, so it may only be quiet. If its network has no internet, check that the device is on and online.`
+        : `Its network has internet again once ${exit.name} connects. Check that the device is on and online.`,
     config,
   }
 }

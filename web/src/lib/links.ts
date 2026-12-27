@@ -117,6 +117,22 @@ export function needsConfig(
   return { links, networks: state.networks.filter((n) => others.includes(n.id)).map((n) => n.name) }
 }
 
+/**
+ * How it stands with a config that this device needed for these links. Nothing, if they are not about it any
+ * more: the device moved to another network or needs no routes now, or the links are gone.
+ */
+export function configStands(
+  state: Parameters<typeof needsConfig>[0],
+  peer: Parameters<typeof needsConfig>[1],
+  links: string[],
+): "needed" | "installed" | undefined {
+  const { links: open } = needsConfig(state, peer)
+  if (links.some((l) => open.includes(l))) return "needed"
+  const notes = notesOn(state, state.link_notes)
+  const still = links.filter((l) => notes.includes(l) && l.split("|").includes(peer.network_id))
+  return still.length > 0 && still.every((l) => notes.includes(doneKey(l, peer.id))) ? "installed" : undefined
+}
+
 /** What the server notes when these two networks are linked: nobody has the new config yet. */
 export const noteLink = (notes: LinkNote[], from: string, to: string): LinkNote[] => {
   const [a, b] = [from, to].sort()

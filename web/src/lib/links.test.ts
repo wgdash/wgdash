@@ -2,6 +2,7 @@ import type { Peer } from "@/lib/api"
 import { describe, expect, it } from "vitest"
 import {
   allows,
+  configStands,
   describeLink,
   describeStep,
   type Links,
@@ -219,6 +220,20 @@ describe("needsConfig", () => {
   it("leaves out devices that no config helps, or that know the way", () => {
     expect(needsConfig(state, nas).links).toEqual([])
     expect(needsConfig(state, phone).links).toEqual([])
+  })
+  it("calls a config installed only when someone said so", () => {
+    const links = ["a|b", "a|c"]
+    expect(configStands(state, hq, links)).toBe("needed")
+    const half = { ...state, link_notes: noteInstalled(state.link_notes, ["a|b"], "hq", true) }
+    expect(configStands(half, hq, links)).toBe("needed")
+    const done = { ...state, link_notes: noteInstalled(state.link_notes, links, "hq", true) }
+    expect(configStands(done, hq, links)).toBe("installed")
+    // moved to another network, switched to full tunnel, or the links are gone: nobody marked anything
+    const moved = { ...hq, network_id: "d" }
+    expect(configStands({ ...state, peers: [moved] }, moved, links)).toBeUndefined()
+    const full = { ...hq, effective_routing: "full" as const }
+    expect(configStands({ ...state, peers: [full] }, full, links)).toBeUndefined()
+    expect(configStands({ ...state, links: [], one_way: [] }, hq, links)).toBeUndefined()
   })
 })
 

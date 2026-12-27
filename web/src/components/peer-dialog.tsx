@@ -42,7 +42,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { api, type AppState, type Peer, type Routing, useApiMutation, useStatus } from "@/lib/api"
 import { listText, toList } from "@/lib/format"
 import { useSetInstalled } from "@/lib/installed"
-import { needsConfig, newLanHint, takenBy } from "@/lib/links"
+import { configStands, needsConfig, newLanHint, takenBy } from "@/lib/links"
 import { defaultNetworkFor, isV6, PEER_TEMPLATES, type PeerTemplate, type PeerTemplateId } from "@/lib/templates"
 import { lanClosed, traffic } from "@/lib/peer-traffic"
 import { badPrefixes, isInside, isPrefix, isPublic } from "@/lib/prefix"
@@ -1256,12 +1256,14 @@ function Mono({ children }: { children: React.ReactNode }) {
 }
 
 /** For a device that is not known to have this config yet: what it is for, and a way to say that it has it. */
-function NewConfig({ peer, links, networks }: { peer: Peer; links: string[]; networks: string[] }) {
+function NewConfig({ state, peer }: { state: AppState; peer: Peer }) {
   // what it was about stays on screen once it is done
-  const [was] = React.useState({ links, networks })
-  const installed = links.length === 0
+  const [was] = React.useState(() => needsConfig(state, peer))
   const installs = useSetInstalled()
   const usedAt = React.useRef(-Infinity)
+  const stands = configStands(state, peer, was.links)
+  if (!stands) return null
+  const installed = stands === "installed"
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-sunk px-3 py-2 text-sm">
       <p role="status" className="min-w-0 flex-1 basis-64 wrap-anywhere">
@@ -1492,7 +1494,7 @@ function ConfigDialog({
           </Alert>
         )}
         {note && <p className="rounded-lg bg-sunk px-3 py-2 text-sm">{note}</p>}
-        {isNew && <NewConfig peer={peer} {...needs} />}
+        {isNew && state && <NewConfig state={state} peer={peer} />}
         <ConnectionLine
           peer={peer}
           old={needs.links.length > 0}
