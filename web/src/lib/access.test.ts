@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   atOnce,
   changes,
+  describeAway,
   describeChanges,
   describeLans,
   describeLate,
@@ -11,7 +12,7 @@ import {
   withLinks,
 } from "@/lib/access"
 import type { Network, Peer, Status } from "@/lib/api"
-import { type Links, setWay } from "@/lib/links"
+import { lateFor, type Links, setWay } from "@/lib/links"
 
 const net = (id: string, over: Partial<Network> = {}) => ({ id, name: id, isolate: false, ...over }) as Network
 const peer = (id: string, network_id: string, address: string, over: Partial<Peer> = {}) =>
@@ -43,6 +44,23 @@ const base = () => [
 ]
 const nets = [net("main"), net("atios"), net("knx", { isolate: true })]
 
+describe("reason", () => {
+  it("names the LAN behind the other peer, if the first one sends there", () => {
+    const lan = { routed_subnets: ["192.168.1.0/24"] }
+    const answer = (over: Partial<Peer>, links: Links = oneWay) => {
+      const peers = [peer("mac", "main", "10.8.0.2", over), peer("jeho", "atios", "10.9.0.2", lan)]
+      return reason(setup(nets, peers, links), peers[0], peers[1]).text
+    }
+    const also = "mac also gets to the LAN behind jeho (192.168.1.0/24)."
+    expect(answer({})).toBe(`mac can connect to jeho, which can only reply. ${also}`)
+    expect(answer({}, { links: [["atios", "main"]], one_way: [] })).toBe(
+      `mac and jeho can connect to each other. ${also}`,
+    )
+    expect(answer(custom("10.9.0.0/24"))).not.toContain("LAN")
+    expect(answer(custom("10.9.0.0/24", "192.168.0.0/16"))).toContain(also)
+  })
+})
+
 describe("describeLate", () => {
   const none: Links = { links: [], one_way: [] }
   const late = (links: Links, notes: string[] = [], over: Partial<Peer> = {}) => {
@@ -66,6 +84,23 @@ describe("describeLate", () => {
   })
   it("says nothing when nobody could connect anyway", () => {
     expect(late(none, [], { enabled: false })).toBe("")
+  })
+})
+
+describe("describeAway", () => {
+  const did = { gained: new Set(["mac>jeho", "mac>janick", "roin>jeho"]), lost: new Set<string>() }
+  const status = (seen: Record<string, number>) => ({ now: 10_000, peers: {}, seen }) as unknown as Status
+  const say = (seen: Record<string, number>) => describeAway({ networks: nets, peers: base() }, did, status(seen))
+
+  it("tells those that never connected from those that did", () => {
+    expect(say({ mac: 9990, jeho: 9990, roin: 9990 })).toBe("janick has never connected.")
+    expect(say({ mac: 9990, jeho: 500, roin: 500 })).toBe(
+      "janick has never connected. jeho and roin are not connected lately.",
+    )
+  })
+  it("says nothing when all are there, or before anyone knows", () => {
+    expect(say({ mac: 9990, jeho: 9990, janick: 9990, roin: 9990 })).toBe("")
+    expect(describeAway({ networks: nets, peers: base() }, did)).toBe("")
   })
 })
 
@@ -93,6 +128,7 @@ describe("describeLans", () => {
     expect(describeLans(s, did, true, [jeho])).toBe(
       "The LAN behind jeho (192.168.1.0/24) is open to main too, but jeho needs its new config first.",
     )
+    expect(describeLans(s, did, true, [], true)).toBe("The LAN behind jeho (192.168.1.0/24) is open to main.")
     // it has no LAN, so it holds nothing up here
     expect(describeLans(s, did, true, [janick])).toBe("The LAN behind jeho (192.168.1.0/24) is open to main too.")
   })
@@ -214,9 +250,11 @@ describe("changes", () => {
       base().map((p) => ({ ...p, effective_routing: p.id === id ? "split" : "full" }) as Peer)
     const t = setup(nets, full("jeho"), oneWay)
     const did = changes(t, setWay(t, "atios", "main", true))
-    expect([...atOnce(t, did, "atios", "main").gained]).toEqual(["janick>mac"])
+    expect([...atOnce(did, lateFor(t.peers, "atios", "main")).gained]).toEqual(["janick>mac"])
+    // jeho has its config already
+    expect(atOnce(did, []).gained.size).toBe(2)
     const u = setup(nets, full("mac"), oneWay)
-    expect(atOnce(u, changes(u, setWay(u, "atios", "main", true)), "atios", "main").gained.size).toBe(0)
+    expect(atOnce(changes(u, setWay(u, "atios", "main", true)), lateFor(u.peers, "atios", "main")).gained.size).toBe(0)
   })
   it("leaves out peers that would not notice", () => {
     const peers = base().map((p) =>

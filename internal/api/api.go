@@ -278,15 +278,17 @@ type SettingsView struct {
 }
 
 type StateView struct {
-	Settings  SettingsView  `json:"settings"`
-	Networks  []NetworkView `json:"networks"`
-	Peers     []PeerView    `json:"peers"`
-	Links     [][2]string   `json:"links"`
-	OneWay    [][2]string   `json:"one_way"`
-	LastApply ApplyResult   `json:"last_apply"`
-	Warnings  []string      `json:"warnings"`
-	DryRun    bool          `json:"dry_run"`
-	Update    update.Info   `json:"update"`
+	Settings SettingsView  `json:"settings"`
+	Networks []NetworkView `json:"networks"`
+	Peers    []PeerView    `json:"peers"`
+	Links    [][2]string   `json:"links"`
+	OneWay   [][2]string   `json:"one_way"`
+	// on links whose devices may still have the old config, and on removed ones, for an undo
+	LinkNotes []store.LinkNote `json:"link_notes"`
+	LastApply ApplyResult      `json:"last_apply"`
+	Warnings  []string         `json:"warnings"`
+	DryRun    bool             `json:"dry_run"`
+	Update    update.Info      `json:"update"`
 }
 
 func (s *Server) updateInfo() update.Info {
@@ -301,7 +303,7 @@ func (s *Server) stateView() StateView {
 	env := s.Sys.Env(st)
 	wanAddrs := s.Sys.WANAddrs(env.WAN)
 	keepTCP, keepUDP := render.KeepPorts(st, env)
-	v := StateView{Links: st.Links, OneWay: st.OneWay, DryRun: s.Sys.DryRun, Update: s.updateInfo(), Networks: []NetworkView{}, Peers: []PeerView{},
+	v := StateView{Links: st.Links, OneWay: st.OneWay, LinkNotes: st.LinkNotes, DryRun: s.Sys.DryRun, Update: s.updateInfo(), Networks: []NetworkView{}, Peers: []PeerView{},
 		Warnings: warnings(st, env, wanAddrs),
 		Settings: SettingsView{Endpoint: st.Settings.Endpoint, WANIface: st.Settings.WANIface,
 			DefaultDNS: st.Settings.DefaultDNS, KeepPorts: st.Settings.KeepPorts, WANDetected: s.Sys.DetectWAN(),
@@ -487,11 +489,17 @@ func (s *Server) Handler() http.Handler {
 		var in struct {
 			Links  [][2]string `json:"links"`
 			OneWay [][2]string `json:"one_way"`
+			// takes back the change just made: no device got another config since
+			Undo bool `json:"undo"`
 		}
 		if !decode(w, r, &in) {
 			return
 		}
-		if err := s.Store.SetLinks(in.Links, in.OneWay); err != nil {
+		set := s.Store.SetLinks
+		if in.Undo {
+			set = s.Store.UndoLinks
+		}
+		if err := set(in.Links, in.OneWay); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -522,6 +530,21 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		s.result(w, r, nil)
+	}))
+	mux.HandleFunc("PUT /api/peers/{id}/installed", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Links     [][2]string `json:"links"`
+			Installed bool        `json:"installed"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if err := s.Store.SetInstalled(r.PathValue("id"), in.Links, in.Installed); err != nil {
+			writeErr(w, err)
+			return
+		}
+		// only a note: nothing to apply to the host
+		writeJSON(w, 200, map[string]any{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/peers/{id}/rotate", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.RotatePeerKeys(r.PathValue("id")); err != nil {

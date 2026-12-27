@@ -144,6 +144,12 @@ func (s *Store) Restore(in *State) error {
 		if st.OneWay == nil { // made before one-way links existed
 			st.OneWay = [][2]string{}
 		}
+		st.LinkNotes = []LinkNote{} // older backups have none
+		for _, n := range in.LinkNotes {
+			if st.Network(n.A) != nil && st.Network(n.B) != nil && n.A < n.B {
+				st.linkNote(n.A, n.B).Done = append([]string{}, n.Done...)
+			}
+		}
 		for i := range st.Peers {
 			p := &st.Peers[i]
 			if p.ClientAllowedIPs == nil {

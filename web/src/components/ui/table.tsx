@@ -5,10 +5,19 @@ import { cn } from "@/lib/utils"
 /** Shades the right edge as long as more columns follow. The cut can fall between two of them, where nothing shows it. */
 function MoreColumns({ of }: { of: React.RefObject<HTMLDivElement | null> }) {
   const [more, setMore] = React.useState(false)
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const box = of.current
     if (!box) return
-    const look = () => setMore(box.scrollWidth - box.clientWidth - box.scrollLeft > 1)
+    const look = () => {
+      // without the scrollbar, which container units count in
+      box.style.setProperty("--visible", `${box.clientWidth}px`)
+      const names = box.querySelector<HTMLElement>("thead tr:last-child > :first-child")
+      if (names) box.style.setProperty("--names", `${names.offsetWidth}px`)
+      // with the scrollbar: it goes away when the table fits, and must not decide whether it does
+      box.toggleAttribute("data-fits", (box.firstElementChild as HTMLElement).offsetWidth <= box.offsetWidth)
+      setMore(box.scrollWidth - box.clientWidth - box.scrollLeft > 1)
+    }
+    look()
     const ro = new ResizeObserver(look)
     ro.observe(box)
     if (box.firstElementChild) ro.observe(box.firstElementChild)
@@ -27,7 +36,16 @@ function MoreColumns({ of }: { of: React.RefObject<HTMLDivElement | null> }) {
   )
 }
 
-/** With `more`, inside something positioned, the table shows when it goes on to the right. */
+/** Scrolls as little as needed to show something in a table, along with the headings of one that scrolls in place. */
+export function reveal(el: Element | null | undefined) {
+  el?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  el?.closest("[data-slot=table-container]:not([data-fits])")?.scrollIntoView({ block: "nearest" })
+}
+
+/**
+ * With `more`, inside something positioned, the table shows when it goes on to the right. Its box then says
+ * whether all columns fit (data-fits), and how wide what is visible (--visible) and the first column (--names) are.
+ */
 function Table({ className, more, ...props }: React.ComponentProps<"table"> & { more?: boolean }) {
   const box = React.useRef<HTMLDivElement>(null)
   return (

@@ -199,6 +199,33 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
     return () => window.removeEventListener("keydown", on)
   }, [dialogs, networkId])
 
+  // #peers?peer=… comes from another page that sent someone here to look at this one
+  const [shown, setShown] = React.useState<string>()
+  React.useEffect(() => {
+    const read = () => {
+      const id = new URLSearchParams(location.hash.split("?")[1]).get("peer")
+      if (!id) return
+      // once: coming back later, or a reload, is not about this peer any more
+      history.replaceState(null, "", "#peers")
+      setFilter("all")
+      setQ("")
+      setShown(id)
+    }
+    read()
+    window.addEventListener("hashchange", read)
+    return () => window.removeEventListener("hashchange", read)
+  }, [])
+  React.useEffect(() => {
+    if (!shown) return
+    // in the list or the table, whichever is there at this width
+    const name = [...document.querySelectorAll<HTMLElement>("[data-peer]")].find(
+      (el) => el.dataset.peer === shown && el.getBoundingClientRect().width > 0,
+    )
+    name?.focus({ preventScroll: true })
+    name?.scrollIntoView({ block: "center", behavior: "instant" })
+  }, [shown])
+  const leave = () => setShown(undefined)
+
   const netById = (id: string) => state.networks.find((n) => n.id === id)
   const filtered = state.peers.filter(
     (p) =>
@@ -603,11 +630,13 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                   const n = netById(p.network_id)
                   const st = peerState(p, status)
                   return (
-                    <li key={p.id} className="grid gap-2 px-4 py-3 sm:px-6">
+                    <li key={p.id} className={cn("grid gap-2 px-4 py-3 sm:px-6", shown === p.id && "bg-raised")}>
                       <div className="flex items-start gap-3">
                         <div className="grid min-w-0 flex-1 gap-0.5">
                           <button
                             type="button"
+                            data-peer={p.id}
+                            onBlur={leave}
                             className="cursor-pointer truncate rounded-sm text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                             onClick={() => dialogs.open({ peer: p })}
                           >
@@ -705,7 +734,7 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                         <TableRow
                           key={p.id}
                           data-state={selected.has(p.id) ? "selected" : undefined}
-                          className={cn(!p.enabled && "text-muted-foreground")}
+                          className={cn(!p.enabled && "text-muted-foreground", shown === p.id && "bg-raised")}
                         >
                           <TableCell className="w-10 pr-0 pl-6">
                             <Checkbox
@@ -721,6 +750,8 @@ export function PeersPage({ state, status }: { state: AppState; status?: Status 
                               // long names are cut short (full name on hover) so the table never scrolls sideways
                               className="block max-w-32 cursor-pointer truncate rounded-sm text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring xl:max-w-40"
                               title={p.name}
+                              data-peer={p.id}
+                              onBlur={leave}
                               onClick={() => dialogs.open({ peer: p })}
                             >
                               <span className="sr-only">Edit </span>

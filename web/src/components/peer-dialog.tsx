@@ -40,8 +40,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { api, type AppState, type Peer, type Routing, useApiMutation, useStatus } from "@/lib/api"
-import { toList } from "@/lib/format"
-import { newLanHint, takenBy } from "@/lib/links"
+import { listText, toList } from "@/lib/format"
+import { useSetInstalled } from "@/lib/installed"
+import { needsConfig, newLanHint, takenBy } from "@/lib/links"
 import { defaultNetworkFor, isV6, PEER_TEMPLATES, type PeerTemplate, type PeerTemplateId } from "@/lib/templates"
 import { lanClosed, traffic } from "@/lib/peer-traffic"
 import { badPrefixes, isInside, isPrefix, isPublic } from "@/lib/prefix"
@@ -81,7 +82,14 @@ export function PeerDialogProvider({ state, children }: { state: AppState; child
   const restore = () => {
     const el = opener.current
     opener.current = null
-    if (el?.isConnected) requestAnimationFrame(() => el.focus())
+    if (!el?.isConnected) return
+    requestAnimationFrame(() => {
+      el.focus()
+      if (document.activeElement === el) return
+      // what was done in the dialog can hide the button that opened it: go to what its row offers now
+      const others = el.closest("li")?.querySelectorAll<HTMLElement>("button") ?? []
+      ;[...others].find((b) => getComputedStyle(b).visibility === "visible")?.focus()
+    })
   }
   const ctx = React.useMemo<Ctx>(
     () => ({
@@ -1247,8 +1255,40 @@ function Mono({ children }: { children: React.ReactNode }) {
   return <span className="font-mono wrap-anywhere text-foreground">{children}</span>
 }
 
+/** For a device that is not known to have this config yet: what it is for, and a way to say that it has it. */
+function NewConfig({ peer, links, networks }: { peer: Peer; links: string[]; networks: string[] }) {
+  // what it was about stays on screen once it is done
+  const [was] = React.useState({ links, networks })
+  const installed = links.length === 0
+  const installs = useSetInstalled()
+  const usedAt = React.useRef(-Infinity)
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-sunk px-3 py-2 text-sm">
+      <p role="status" className="min-w-0 flex-1 basis-64 wrap-anywhere">
+        {installed
+          ? `${peer.name} is marked as installed.`
+          : `${peer.name} still needs this config: its old one doesn't know the way to ${listText(was.networks)}.`}
+      </p>
+      {/* one button for both, so that it keeps the focus; a double-click must not do both */}
+      <Button
+        size="sm"
+        variant="outline"
+        aria-disabled={installs.isPending}
+        onClick={() => {
+          if (performance.now() - usedAt.current < 700) return
+          usedAt.current = performance.now()
+          installs.set(peer.id, was.links, !installed)
+        }}
+      >
+        {installed ? "Undo" : "Mark installed"}
+      </Button>
+    </div>
+  )
+}
+
 function ConnectionLine({
   peer,
+  old,
   setup,
   taken,
   host,
@@ -1256,6 +1296,8 @@ function ConnectionLine({
   onDone,
 }: {
   peer: Peer
+  /** it may be connected, but not with the config shown here */
+  old: boolean
   /** the open tab: how this device is being set up */
   setup: string
   /** when the setup script was last copied or downloaded */
@@ -1294,14 +1336,18 @@ function ConnectionLine({
       className={cn(
         "grid gap-2 rounded-xl bg-sunk px-3 py-2 text-sm transition-colors duration-300",
         // the box takes the colour of where the connection stands: green once connected, amber when stuck
-        up && "bg-success/20",
+        up && !old && "bg-success/20",
         stuck && waiting && status && "bg-warning/25 dark:bg-warning/20",
       )}
     >
       <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
         <LinkPicture peer={peer} up={up} first={first} />
         <span
-          className={cn("font-medium", up && "text-success-text", stuck && waiting && status && "text-warning-text")}
+          className={cn(
+            "font-medium",
+            up && !old && "text-success-text",
+            stuck && waiting && status && "text-warning-text",
+          )}
         >
           {!status
             ? "Checking…"
@@ -1312,7 +1358,9 @@ function ConnectionLine({
                   ? "Waiting for a handshake"
                   : "Waiting for the first handshake"
               : up
-                ? "Connected"
+                ? old
+                  ? "Connected with its old config"
+                  : "Connected"
                 : st.label}
         </span>
         <span className="text-sm text-muted-foreground">
@@ -1390,6 +1438,9 @@ function ConfigDialog({
   onClose: () => void
 }) {
   const [conf, setConf] = React.useState<string | null>(null)
+  const needs = peer && state ? needsConfig(state, peer) : { links: [], networks: [] }
+  // from when it was opened, so that marking it can be undone here
+  const [isNew] = React.useState(needs.links.length > 0)
   const [taken, setTaken] = React.useState(0)
   const router = !!peer && (peer.routed_subnets.length > 0 || peer.public_prefixes.length > 0 || !!peer.public_ipv4)
   // the tab used last time for this peer, so a Linux gateway doesn't open on MikroTik every time
@@ -1441,8 +1492,10 @@ function ConfigDialog({
           </Alert>
         )}
         {note && <p className="rounded-lg bg-sunk px-3 py-2 text-sm">{note}</p>}
+        {isNew && <NewConfig peer={peer} {...needs} />}
         <ConnectionLine
           peer={peer}
+          old={needs.links.length > 0}
           setup={tab}
           taken={taken}
           host={state?.settings.endpoint}

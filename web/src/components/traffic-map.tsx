@@ -14,8 +14,10 @@ import {
 import { usePeerDialogs } from "@/components/peer-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { reveal } from "@/components/ui/table"
 import type { AppState, Network, Peer, Status } from "@/lib/api"
 import type { Links } from "@/lib/links"
+import type { RestingMouse } from "@/lib/resting-mouse"
 import {
   describePaths,
   exitHelp,
@@ -208,13 +210,25 @@ export interface ExitSwitch {
 
 /** One button for both, so that it keeps the focus. Nothing, if there is nothing to turn on or to take back. */
 export function ExitButton({ exit, exits }: { exit?: Peer; exits: ExitSwitch }) {
+  const button = React.useRef<HTMLButtonElement>(null)
+  // what it brings along (a row, advice) can push it out of view
+  const used = React.useRef(false)
+  React.useEffect(() => {
+    if (used.current) reveal(button.current?.parentElement)
+    used.current = false
+  }, [exit?.enabled])
   if (!exit || (exit.enabled && exits.justOn !== exit.id)) return null
   return (
     <button
+      ref={button}
       type="button"
       className={textLink}
       aria-disabled={exits.pending}
-      onClick={() => exits.pending || exits.set(exit, !exit.enabled)}
+      onClick={() => {
+        if (exits.pending) return
+        used.current = true
+        exits.set(exit, !exit.enabled)
+      }}
     >
       {exit.enabled ? "Undo" : `Turn on ${exit.name}`}
       {exit.enabled && <span className="sr-only">: turn off {exit.name} again</span>}
@@ -234,12 +248,12 @@ export function ExitHelp({ internet, short }: { internet: Internet; short?: bool
         type="button"
         className={textLink}
         title={short ? help.text : undefined}
-        onClick={() => (help.config ? dialogs.showConfig(internet.exit!.id) : (location.hash = "peers"))}
+        onClick={() =>
+          help.config ? dialogs.showConfig(internet.exit!.id) : (location.hash = `peers?peer=${internet.exit!.id}`)
+        }
       >
-        {help.config ? "Show config" : "Go to Peers"}
-        <span className="sr-only">
-          {help.config ? " of" : " to check"} {internet.exit!.name}
-        </span>
+        {help.config ? "Show config" : `Show ${internet.exit!.name}`}
+        <span className="sr-only">{help.config ? ` of ${internet.exit!.name}` : " in Peers"}</span>
       </button>
     </>
   )
@@ -253,8 +267,10 @@ export function TrafficMap({
   preview,
   status,
   exits,
+  mouse,
 }: {
   exits: ExitSwitch
+  mouse: RestingMouse
   state: AppState
   /** Who is connected. Without it, the map says nothing about that. */
   status?: Status
@@ -275,6 +291,17 @@ export function TrafficMap({
   const id = React.useId()
   const nets = state.networks
   const [pointed, setPointed] = React.useState<string | null>(null)
+  // The keyboard goes through what is picked, not through what a resting mouse shows: that goes away when the
+  // mouse moves, and would take the focus along.
+  React.useEffect(() => {
+    if (!pointed) return
+    const onKey = (e: KeyboardEvent) => e.key === "Tab" && setPointed(null)
+    addEventListener("keydown", onKey, true)
+    return () => removeEventListener("keydown", onKey, true)
+  }, [pointed])
+  const point = (network: string) => {
+    if (!box.current?.querySelector("ul :focus-visible")) setPointed(network)
+  }
   const [unfolded, setUnfolded] = React.useState(false)
   const find = (net?: string | null) => nets.find((n) => n.id === net)
   const picked = find(shown) ?? nets[0]
@@ -515,7 +542,8 @@ export function TrafficMap({
                 key={n.id}
                 data-from={n.id}
                 data-followed={(n.id === net.id && n.id !== picked.id) || undefined}
-                onPointerEnter={(e) => e.pointerType === "mouse" && setPointed(n.id)}
+                onPointerEnter={(e) => mouse.points(e) && point(n.id)}
+                onPointerMove={(e) => mouse.wakes(e) && point(n.id)}
                 // the picked one stays marked while the mouse, or a network link, shows another
                 className="group relative grid cursor-pointer gap-0.5 rounded-xl bg-raised px-3 py-2.5 text-sm has-checked:bg-foreground has-checked:text-background has-focus-visible:ring-2 has-focus-visible:ring-ring has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-tint-mint data-followed:bg-background data-followed:inset-ring-2 data-followed:inset-ring-foreground/70"
               >

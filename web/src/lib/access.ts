@@ -51,6 +51,14 @@ export interface Reason {
   fixes: Fix[]
 }
 
+/** The LANs behind b that a gets to as well. A list made by hand may leave them out. */
+function describeBehind(a: Peer, b: Peer) {
+  const lans = (b.routed_subnets ?? []).filter(
+    (lan) => a.effective_routing !== "custom" || isInside(lan, a.client_allowed_ips),
+  )
+  return lans.length > 0 && `${a.name} also gets to the LAN behind ${b.name} (${lans.join(", ")}).`
+}
+
 /**
  * Why the first peer can or can't connect to the second, and what would change that. The new links
  * are those whose devices may still have the old config, as the notes on them say.
@@ -71,6 +79,8 @@ export function reason(state: State & Links, a: Peer, b: Peer, newLinks: string[
       way === "both"
         ? `${a.name} and ${b.name} can connect to each other.`
         : `${a.name} can connect to ${b.name}, which can only reply.`,
+      describeBehind(a, b),
+      way === "both" && describeBehind(b, a),
       late.length === 1 && `${late[0].name} needs its new config first.`,
       late.length === 2 && "Both need their new config first.",
       ...absent,
@@ -152,7 +162,10 @@ export function describeLans(
   { gained, lost }: ReturnType<typeof changes>,
   done = false,
   late: Peer[] = [],
+  /** Nothing was said before it. */
+  first = false,
 ): string {
+  const too = first ? "" : " too"
   const ids = new Set([...(gained.size ? gained : lost)].map((k) => k.split(">")[1]))
   const sites = state.peers.filter((p) => ids.has(p.id) && p.routed_subnets?.length)
   if (!sites.length) return ""
@@ -168,7 +181,7 @@ export function describeLans(
   const but = `, but ${listText(wait)} ${wait.length > 1 ? "need their new configs" : "needs its new config"} first`
   const what = gained.size
     ? done
-      ? `${many ? "are" : "is"} open to ${them} too${wait.length ? but : ""}`
+      ? `${many ? "are" : "is"} open to ${them}${too}${wait.length ? but : ""}`
       : "would open too"
     : done
       ? `${many ? "are" : "is"} closed to ${them} too`
@@ -204,9 +217,28 @@ export const withLinks = <S extends State>(state: S, next: Links) => ({
   })),
 })
 
-/** Only what works at once: without the devices that need a new config for the link between these networks. */
-export function atOnce(state: State, { gained, lost }: ReturnType<typeof changes>, a: string, b: string) {
-  const late = lateFor(state.peers, a, b).map((p) => p.id)
+/** Who of those that these connections are about is not there to use them, in a sentence, or nothing. */
+export function describeAway(state: State, { gained }: ReturnType<typeof changes>, status?: Status): string {
+  const ids = new Set([...gained].flatMap((k) => k.split(">")))
+  const away = state.peers.flatMap((p) => {
+    const since = ids.has(p.id) && awayText(p, status)
+    return since ? [{ name: p.name, never: since.startsWith("never") }] : []
+  })
+  const who = (never: boolean) => {
+    const names = away.filter((p) => p.never === never).map((p) => p.name)
+    if (!names.length) return
+    const many = names.length > 1
+    const list = listText(names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names)
+    return never
+      ? `${list} ${many ? "have" : "has"} never connected.`
+      : `${list} ${many ? "are" : "is"} not connected lately.`
+  }
+  return [who(true), who(false)].filter(Boolean).join(" ")
+}
+
+/** Only what works at once: without the devices that still need a new config. */
+export function atOnce({ gained, lost }: ReturnType<typeof changes>, waiting: Peer[]) {
+  const late = waiting.map((p) => p.id)
   return { gained: new Set([...gained].filter((k) => !k.split(">").some((id) => late.includes(id)))), lost }
 }
 

@@ -3,14 +3,17 @@ import { describe, expect, it } from "vitest"
 import {
   allows,
   describeLink,
+  describeStep,
   type Links,
   doneKey,
-  markInstalled,
+  needsConfig,
   newLanHint,
+  noteInstalled,
+  noteLink,
+  notesOn,
   setWay,
   stillLate,
   takenBy,
-  unmarkInstalled,
   waiting,
 } from "@/lib/links"
 
@@ -64,6 +67,14 @@ describe("describeLink", () => {
     expect(title(setWay(none, "a", "b", true))).toBe("home can connect to guests")
     expect(title(setWay(none, "b", "a", true))).toBe("guests can connect to home")
     expect(title({ links: [["b", "a"]], one_way: [] })).toBe("home and guests linked both ways")
+  })
+  it("starts with what changed when one of two ways is closed", () => {
+    const left: Links = { links: [], one_way: [["b", "a"]] }
+    expect(describeStep(left, home, guests)).toBe(
+      "home can no longer connect to guests. guests can still connect to home",
+    )
+    expect(describeStep(left, guests, home)).toBe("guests can connect to home")
+    expect(describeStep(none, home, guests)).toBe("home and guests unlinked")
   })
 })
 
@@ -154,7 +165,7 @@ describe("newLanHint", () => {
   })
 })
 
-describe("marking a device as installed", () => {
+describe("waiting", () => {
   const device = (id: string, network_id: string) => ({
     id,
     name: id,
@@ -175,19 +186,61 @@ describe("marking a device as installed", () => {
       ]),
     )
   })
-  it("forgets a link after its last device, and only that one", () => {
-    const one = markInstalled(peers, notes, ["a|b", "a|c"], "hq")
-    expect(one.left).toEqual(["a|b", "a|c", "a|b|hq", "a|c|hq"])
-    const two = markInstalled(peers, one.left, ["a|b"], "exit")
-    expect(two.left).toEqual(["a|c", "a|c|hq"])
-    expect(waiting(peers, two.all)).toEqual(new Map([["a|c", new Set(["till"])]]))
+})
+
+describe("needsConfig", () => {
+  const device = (id: string, network_id: string, effective_routing: Peer["effective_routing"] = "split") => ({
+    id,
+    name: id,
+    network_id,
+    enabled: true,
+    effective_routing,
+    routed_subnets: [],
+    site_nat: false,
   })
-  it("can be taken back, also after the last one, and keeps who else is done", () => {
-    const one = markInstalled(peers, ["a|b"], ["a|b"], "hq")
-    const two = markInstalled(peers, one.left, ["a|b"], "exit")
-    expect(two.left).toEqual([])
-    const back = unmarkInstalled(two.left, two.all, ["a|b"], "exit")
-    expect(waiting(peers, back)).toEqual(new Map([["a|b", new Set(["exit"])]]))
+  const [hq, nas, phone] = [device("hq", "a"), device("nas", "a", "custom"), device("phone", "a", "full")]
+  const state = {
+    links: [["a", "b"]] as [string, string][],
+    one_way: [["c", "a"]] as [string, string][],
+    networks: ["a", "b", "c", "d"].map((id) => ({ id, name: id.toUpperCase() })),
+    peers: [hq, nas, phone],
+    link_notes: [
+      { a: "a", b: "b", done: [] },
+      { a: "a", b: "c", done: [] },
+      { a: "a", b: "d", done: [] },
+    ],
+  }
+
+  it("names the networks a device waits for, by its links", () => {
+    expect(needsConfig(state, hq)).toEqual({ links: ["a|b", "a|c"], networks: ["B", "C"] })
+    const done = noteInstalled(state.link_notes, ["a|b"], "hq", true)
+    expect(needsConfig({ ...state, link_notes: done }, hq)).toEqual({ links: ["a|c"], networks: ["C"] })
+  })
+  it("leaves out devices that no config helps, or that know the way", () => {
+    expect(needsConfig(state, nas).links).toEqual([])
+    expect(needsConfig(state, phone).links).toEqual([])
+  })
+})
+
+describe("the notes of the server", () => {
+  const linked: Links = { links: [["a", "b"]], one_way: [["c", "a"]] }
+  const all = [
+    { a: "a", b: "b", done: ["hq"] },
+    { a: "a", b: "c", done: [] },
+    { a: "b", b: "c", done: ["exit"] },
+  ]
+
+  it("count only while the networks are linked, whichever way", () => {
+    expect(notesOn(linked, all)).toEqual(["a|b", "a|b|hq", "a|c"])
+  })
+  it("start again with a new link", () => {
+    expect(noteLink(all, "b", "a").find((n) => n.a === "a" && n.b === "b")).toEqual({ a: "a", b: "b", done: [] })
+    expect(noteLink([], "c", "a")).toEqual([{ a: "a", b: "c", done: [] }])
+  })
+  it("say who has the new config, once, and take it back", () => {
+    const done = noteInstalled(noteInstalled(all, ["a|b", "a|c"], "till", true), ["a|b"], "till", true)
+    expect(done.map((n) => n.done)).toEqual([["hq", "till"], ["till"], ["exit"]])
+    expect(noteInstalled(done, ["a|b", "a|c"], "till", false)).toEqual(all)
   })
 })
 

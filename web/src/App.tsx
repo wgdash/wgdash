@@ -73,6 +73,8 @@ function useHashTab() {
   React.useLayoutEffect(() => {
     if (current.current === tab) return
     current.current = tab
+    // the page goes to what the address names
+    if (location.hash.includes("?peer=")) return
     const top = scroll.current[tab] ?? 0
     window.scrollTo({ top, behavior: "instant" })
     if (window.scrollY >= top - 1) return

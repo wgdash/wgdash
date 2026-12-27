@@ -1,7 +1,9 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -187,6 +189,90 @@ func TestLinks(t *testing.T) {
 	}
 	if st := s.Snapshot(); len(st.OneWay) != 0 {
 		t.Errorf("one way after deleting the network = %v", st.OneWay)
+	}
+}
+
+func TestLinkNotes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s := open(t, path)
+	a := s.Snapshot().Networks[0].ID
+	add := func(name, iface string, port int, cidr string) string {
+		id, err := s.AddNetwork(NetworkInput{Name: name, Iface: iface, Port: port, CIDR: cidr, Egress: "none"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	b, c := add("b", "wg1", 51821, "10.9.0.0/24"), add("c", "wg2", 51822, "10.10.0.0/24")
+	peer := func(name, network string) string {
+		id, err := s.AddPeer(PeerInput{Name: &name, NetworkID: &network})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// what is noted on the link between a and b, read back from the file
+	want := func(when string, done ...string) {
+		t.Helper()
+		for _, n := range open(t, path).Snapshot().LinkNotes {
+			if n.A == min(a, b) && n.B == max(a, b) {
+				if !slices.Equal(n.Done, done) {
+					t.Errorf("%s: done %v, want %v", when, n.Done, done)
+				}
+				return
+			}
+		}
+		t.Errorf("%s: no note", when)
+	}
+	ab := [2]string{a, b}
+	hq := peer("hq", a)
+
+	must(s.SetLinks(nil, [][2]string{ab}))
+	want("a new link")
+	must(s.SetInstalled(hq, [][2]string{{b, a}}, true))
+	must(s.SetInstalled(hq, [][2]string{ab}, true))
+	want("installed, said twice", hq)
+	must(s.SetLinks([][2]string{ab}, nil))
+	want("the way back needs no other config", hq)
+	late := peer("late", b)
+	want("a peer made after the link has it in its first config", hq, late)
+
+	must(s.SetLinks(nil, nil))
+	must(s.UndoLinks([][2]string{ab}, nil))
+	want("a link that an undo brings back", hq, late)
+	must(s.SetInstalled(hq, [][2]string{ab}, false))
+	want("taken back", late)
+
+	// it goes along in a backup, without what does not belong there
+	in := s.Export()
+	in.LinkNotes = append(in.LinkNotes, LinkNote{A: a, B: "nope"})
+	dst := open(t, filepath.Join(t.TempDir(), "state.json"))
+	must(dst.Restore(in))
+	if n := dst.Snapshot().LinkNotes; len(n) != 1 || !slices.Equal(n[0].Done, []string{late}) {
+		t.Errorf("restored notes = %v", n)
+	}
+
+	must(s.DeletePeer(late))
+	want("without a deleted peer")
+	must(s.SetInstalled(hq, [][2]string{ab, {a, c}}, true))
+	must(s.SetLinks(nil, nil))
+	must(s.SetLinks([][2]string{ab}, nil))
+	want("linked anew")
+	if n := s.Snapshot().LinkNotes; len(n) != 1 {
+		t.Errorf("a link that is not there got a note: %v", n)
+	}
+	if err := s.SetInstalled("nope", [][2]string{ab}, true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown peer: %v", err)
+	}
+	must(s.DeleteNetwork(b))
+	if n := s.Snapshot().LinkNotes; len(n) != 0 {
+		t.Errorf("notes after deleting the network = %v", n)
 	}
 }
 

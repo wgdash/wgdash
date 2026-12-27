@@ -200,6 +200,18 @@ type State struct {
 	Links    [][2]string `json:"links"`
 	// OneWay links are {from, to}: from may open connections to to, which can only reply.
 	OneWay [][2]string `json:"one_way"`
+	// LinkNotes say which devices have a config that knows a link made since then. The server can't
+	// see which config a device runs, so this is what the admin says.
+	LinkNotes []LinkNote `json:"link_notes"`
+}
+
+// LinkNote is about the link between two networks, whichever way it goes. It stays when the link is
+// removed, so that undoing that brings it back as it was.
+type LinkNote struct {
+	A string `json:"a"` // the smaller ID
+	B string `json:"b"`
+	// Done are the peers known to have a config from after the link was made.
+	Done []string `json:"done"`
 }
 
 // Allows reports whether peers in network from may open connections to network to.
@@ -374,6 +386,9 @@ func load(path string) (*State, error) {
 	if st.OneWay == nil {
 		st.OneWay = [][2]string{}
 	}
+	if st.LinkNotes == nil {
+		st.LinkNotes = []LinkNote{}
+	}
 	if st.Peers == nil {
 		st.Peers = []Peer{}
 	}
@@ -415,7 +430,7 @@ func NewState(iface string, port int, cidr string) *State {
 			PrivateKey: priv, PublicKey: pub,
 		}},
 		Peers: []Peer{},
-		Links: [][2]string{}, OneWay: [][2]string{},
+		Links: [][2]string{}, OneWay: [][2]string{}, LinkNotes: []LinkNote{},
 	}
 }
 
@@ -1001,13 +1016,21 @@ func (s *Store) DeleteNetwork(id string) error {
 		gone := func(l [2]string) bool { return l[0] == id || l[1] == id }
 		st.Links = slices.DeleteFunc(st.Links, gone)
 		st.OneWay = slices.DeleteFunc(st.OneWay, gone)
+		st.LinkNotes = slices.DeleteFunc(st.LinkNotes, func(n LinkNote) bool { return n.A == id || n.B == id })
 		return nil
 	})
 }
 
 // SetLinks replaces all links: links work both ways, oneWay are {from, to}. A one-way link in
-// each direction is the same as an ordinary one and is stored as that.
-func (s *Store) SetLinks(links, oneWay [][2]string) error {
+// each direction is the same as an ordinary one and is stored as that. The devices of networks that
+// were not linked before need a new config, which is noted.
+func (s *Store) SetLinks(links, oneWay [][2]string) error { return s.setLinks(links, oneWay, false) }
+
+// UndoLinks is SetLinks right after a change that it takes back: no device got another config in
+// between, so a link that returns has the notes it had.
+func (s *Store) UndoLinks(links, oneWay [][2]string) error { return s.setLinks(links, oneWay, true) }
+
+func (s *Store) setLinks(links, oneWay [][2]string, undo bool) error {
 	links, oneWay = slices.Clone(links), slices.Clone(oneWay)
 	for _, l := range oneWay {
 		if slices.Contains(oneWay, [2]string{l[1], l[0]}) {
@@ -1015,6 +1038,7 @@ func (s *Store) SetLinks(links, oneWay [][2]string) error {
 		}
 	}
 	return s.mutate(func(st *State) error {
+		old := State{Links: st.Links, OneWay: st.OneWay}
 		seen := map[[2]string]bool{}
 		st.Links, st.OneWay = [][2]string{}, [][2]string{}
 		for _, l := range links {
@@ -1029,6 +1053,49 @@ func (s *Store) SetLinks(links, oneWay [][2]string) error {
 		for _, l := range oneWay {
 			if !st.Allows(l[0], l[1]) {
 				st.OneWay = append(st.OneWay, l)
+			}
+		}
+		if undo {
+			return nil
+		}
+		for _, l := range slices.Concat(st.Links, st.OneWay) {
+			// the way back came with the same addresses
+			if !old.linked(l[0], l[1]) {
+				*st.linkNote(l[0], l[1]) = LinkNote{A: min(l[0], l[1]), B: max(l[0], l[1]), Done: []string{}}
+			}
+		}
+		return nil
+	})
+}
+
+func (st *State) linked(a, b string) bool { return st.Allows(a, b) || st.Allows(b, a) }
+
+// linkNote finds the note on a link, or adds an empty one.
+func (st *State) linkNote(a, b string) *LinkNote {
+	a, b = min(a, b), max(a, b)
+	i := slices.IndexFunc(st.LinkNotes, func(n LinkNote) bool { return n.A == a && n.B == b })
+	if i < 0 {
+		i = len(st.LinkNotes)
+		st.LinkNotes = append(st.LinkNotes, LinkNote{A: a, B: b, Done: []string{}})
+	}
+	return &st.LinkNotes[i]
+}
+
+// SetInstalled notes that a peer has a config that knows these links, or takes that back. Links
+// without a note are left alone: they need no new config.
+func (s *Store) SetInstalled(peer string, links [][2]string, installed bool) error {
+	return s.mutate(func(st *State) error {
+		if st.Peer(peer) == nil {
+			return ErrNotFound
+		}
+		for i := range st.LinkNotes {
+			n := &st.LinkNotes[i]
+			if !slices.Contains(links, [2]string{n.A, n.B}) && !slices.Contains(links, [2]string{n.B, n.A}) {
+				continue
+			}
+			n.Done = slices.DeleteFunc(n.Done, func(id string) bool { return id == peer })
+			if installed {
+				n.Done = append(n.Done, peer)
 			}
 		}
 		return nil
@@ -1144,6 +1211,12 @@ func (s *Store) AddPeer(in PeerInput) (id string, err error) {
 		}
 		p.Address, p.Address6 = a, a6
 		st.Peers = append(st.Peers, p)
+		// its first config knows the links there are
+		for i := range st.LinkNotes {
+			if l := &st.LinkNotes[i]; (l.A == p.NetworkID || l.B == p.NetworkID) && st.linked(l.A, l.B) {
+				l.Done = append(l.Done, p.ID)
+			}
+		}
 		id = p.ID
 		return nil
 	})
@@ -1209,6 +1282,10 @@ func (s *Store) DeletePeer(id string) error {
 			}
 		}
 		st.Peers = peers
+		for i := range st.LinkNotes {
+			l := &st.LinkNotes[i]
+			l.Done = slices.DeleteFunc(l.Done, func(done string) bool { return done == id })
+		}
 		return nil
 	})
 }

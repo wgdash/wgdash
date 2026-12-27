@@ -20,11 +20,12 @@ import {
 import { InternetBadge } from "@/components/peer-badges"
 import { usePeerDialogs } from "@/components/peer-dialog"
 import { awayText } from "@/components/peer-status"
+import { Reminder } from "@/components/reminder"
 import { ExitButton, ExitHelp, type ExitSwitch, textLink } from "@/components/traffic-map"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { reveal, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   changes,
@@ -98,8 +99,8 @@ function useNews(peers: Peer[]): Map<string, "gained" | "lost"> {
  */
 export const behindNames = "before:absolute before:inset-x-0 before:inset-y-px before:-z-10"
 
-/** With more peers than this, the table gets a scroll area of its own. */
-const MANY = 12
+/** The devices that need a new config, or just got it, and the links they need it for. */
+export type Reminders = Map<Peer, { key: string; title: string; installed: boolean }[]>
 
 /**
  * Lights up the column under the mouse; the row does it with :hover. It goes past React, as the
@@ -123,6 +124,8 @@ export function AccessMatrix({
   preview,
   newLinks,
   onAllow,
+  reminders,
+  onInstalled,
   onPoint,
   pending,
   status,
@@ -143,6 +146,9 @@ export function AccessMatrix({
   /** The notes on links whose devices may still have the old config. */
   newLinks: string[]
   onAllow: (from: Network, to: Network) => void
+  reminders: Reminders
+  /** This device has its new config now, or not after all. */
+  onInstalled: (peer: Peer, installed: boolean) => void
   /** Someone points at a button that would open this link, or no longer does. */
   onPoint: (link: [from: string, to: string] | null) => void
   pending: boolean
@@ -215,7 +221,7 @@ export function AccessMatrix({
     const [r, c] = to
     const next = grid.current?.querySelector<HTMLElement>(`[data-cell="${r}-${c}"]`)
     next?.focus({ preventScroll: true })
-    next?.scrollIntoView({ block: "nearest", inline: "nearest" })
+    reveal(next)
     // nothing to focus after the last mark, but there is more to read
     if (!next && c >= peers.length) {
       const box = grid.current?.parentElement
@@ -262,12 +268,15 @@ export function AccessMatrix({
         )}
         <div
           className={cn(
-            "@container relative min-w-0 [&>[data-slot=table-container]]:scroll-pr-3 [&>[data-slot=table-container]]:scroll-pl-48 max-sm:[&>[data-slot=table-container]]:scroll-pl-32",
-            // a long one scrolls in place, or its headings would be gone after a few rows
-            peers.length > MANY &&
-              "[&>[data-slot=table-container]]:max-h-[80svh] [&>[data-slot=table-container]]:scroll-pt-28",
+            "@container relative min-w-0 [&>[data-slot=table-container]]:scroll-pr-3",
+            // The headings stay in view. Where all columns fit, they stop below the header of the page. Where the
+            // table scrolls sideways they can't leave its box, so one taller than the screen scrolls in place.
+            "[&>[data-fits]]:overflow-visible [&>[data-fits]]:[--top:var(--app-header,0px)]",
+            "[&>[data-slot=table-container]:not([data-fits])]:max-h-[max(20rem,calc(100svh-var(--app-header,0px)-4rem))]",
+            // what gets the focus comes to lie beside the pinned names and headings, not behind them
+            "[--heads:7rem] [&_tbody]:[--beside:var(--names,8rem)] [&_td_button]:scroll-mt-(--heads) [&_td_button]:scroll-ml-(--beside)",
             // the room for a finger around a button in the last row must not make it scroll
-            peers.length <= MANY && "[&>[data-slot=table-container]]:overflow-y-hidden",
+            "[&>[data-slot=table-container]]:pb-1.5",
           )}
         >
           <Table
@@ -278,9 +287,10 @@ export function AccessMatrix({
             onPointerOver={lightColumn}
             onPointerLeave={(e) => clearColumn(e.currentTarget)}
           >
-            <TableHeader className="sticky top-0 z-20">
+            <TableHeader className="sticky top-(--top,0px) z-20">
+              {/* no line below it: that is see-through, and rows that scroll by would show in it */}
               {named && (
-                <TableRow className="border-0 hover:bg-transparent">
+                <TableRow className="border-0! hover:bg-transparent">
                   <td className={cn(names, "bg-tint-stone")} />
                   {groups.map((g, k) => (
                     <TableHead
@@ -292,7 +302,7 @@ export function AccessMatrix({
                       {/* stays in view next to the pinned names for as long as its peers do */}
                       <span
                         title={g.net.name}
-                        className="sticky left-34 inline-block truncate align-middle text-xs font-semibold text-foreground sm:left-50"
+                        className="sticky left-[calc(var(--names,8rem)+0.5rem)] inline-block truncate align-middle text-xs font-semibold text-foreground"
                         style={{ maxWidth: `${g.size * 5}rem` }}
                       >
                         {g.net.name}
@@ -423,7 +433,12 @@ export function AccessMatrix({
                                   ]
                                     .filter(Boolean)
                                     .join(", ")}
-                                  onFocus={() => setCursor([i, j])}
+                                  onFocus={(e) => {
+                                    setCursor([i, j])
+                                    // browsers count one behind the pinned names as visible; not for the mouse,
+                                    // which would find something else under it
+                                    if (e.target.matches(":focus-visible")) reveal(e.target)
+                                  }}
                                   onKeyDown={(e) => move(e, i, j)}
                                   onClick={() => {
                                     // not every browser focuses a button that is clicked
@@ -467,7 +482,7 @@ export function AccessMatrix({
                                 <span className="grid w-max justify-items-start gap-0.5 text-xs">
                                   <InternetBadge peer={row} state={state} trouble={trouble?.text} />
                                   {trouble && first === row && (
-                                    <span className="flex max-w-72 flex-wrap items-center gap-x-3">
+                                    <span className="flex max-w-72 scroll-mt-(--heads) scroll-mb-4 scroll-ml-(--beside) flex-wrap items-center gap-x-3">
                                       <ExitButton exit={trouble.exit} exits={exits} />
                                       {/* in full only as the answer to the button; the map always says it */}
                                       <ExitHelp internet={trouble.internet} short={exits.justOn !== trouble.exit?.id} />
@@ -499,7 +514,7 @@ export function AccessMatrix({
                           <TableRow className="hover:bg-transparent">
                             <TableCell colSpan={peers.length + 3} className="px-0 py-2 whitespace-normal">
                               {/* as wide as what is visible, wherever the table is scrolled to */}
-                              <div className={cn("sticky left-0 w-[100cqw]", peers.length > MANY && "pr-4")}>
+                              <div className="sticky left-0 w-[var(--visible,100cqw)] [--beside:0px]">
                                 <Answer
                                   key={`${a.id}>${b.id}`}
                                   a={a}
@@ -512,6 +527,8 @@ export function AccessMatrix({
                                     focusAsked()
                                     onAllow(from, to)
                                   }}
+                                  reminders={reminders}
+                                  onInstalled={onInstalled}
                                   onPoint={onPoint}
                                   pending={pending}
                                   onUndo={
@@ -673,6 +690,8 @@ function Answer({
   state,
   newLinks,
   onAllow,
+  reminders,
+  onInstalled,
   onPoint,
   pending,
   onUndo,
@@ -684,6 +703,8 @@ function Answer({
   state: AppState
   newLinks: string[]
   onAllow: (from: Network, to: Network) => void
+  reminders: Reminders
+  onInstalled: (peer: Peer, installed: boolean) => void
   onPoint: (link: [from: string, to: string] | null) => void
   pending: boolean
   /** Closes the link again that was just opened here. */
@@ -695,7 +716,7 @@ function Answer({
   const box = React.useRef<HTMLDivElement>(null)
   React.useEffect(() => {
     // in braces: some browsers return a promise here, which React would take for a clean-up function
-    box.current?.scrollIntoView({ block: "nearest" })
+    reveal(box.current)
   }, [])
   // a button that goes away while someone points at it does not say so
   React.useEffect(() => () => onPoint(null), [onPoint])
@@ -703,6 +724,16 @@ function Answer({
   // the question was about two peers, the button is about two networks
   const would = link && changes(state, setWay(state, link.from.id, link.to.id, true))
   const scope = React.useId()
+  // both the devices that wait and those just marked, which keep their row like in the list below the links
+  const pair = pairKey(a.network_id, b.network_id)
+  const devices =
+    why.way === "none" || why.way === "back"
+      ? []
+      : [a, b].flatMap((peer) => {
+          const link = learnsRoutes(peer) && reminders.get(peer)?.find((l) => l.key === pair)
+          return link ? [{ peer, installed: link.installed }] : []
+        })
+  const fixes = why.fixes.filter((f) => f.kind !== "config" || !devices.some((d) => d.peer === f.peer))
   const button = (fix: Fix): { key: string; label: React.ReactNode; title?: string; onClick: () => void } => {
     switch (fix.kind) {
       case "link":
@@ -754,7 +785,7 @@ function Answer({
     <div
       ref={box}
       onKeyDown={(e) => e.key === "Escape" && onClose()}
-      className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl bg-sunk p-4"
+      className="flex scroll-mt-(--heads) flex-wrap items-center gap-x-6 gap-y-3 rounded-xl bg-sunk p-4"
     >
       {/* a new answer, or the same question with a new one, plays its way again */}
       <Way key={`${a.id}>${b.id}${why.way}${why.stop}${why.late.length}${why.away.length}`} a={a} b={b} {...why} />
@@ -765,14 +796,23 @@ function Answer({
             <XIcon />
           </Button>
         </div>
-        {(why.fixes.length > 0 || onUndo) && (
+        {devices.length > 0 && (
+          <ul className="grid max-w-xl gap-2">
+            {devices.map(({ peer, installed }) => (
+              <Reminder
+                key={peer.id}
+                peer={peer}
+                installed={installed}
+                onOpen={() => dialogs.showConfig(peer.id)}
+                onInstalled={() => onInstalled(peer, true)}
+                onUndo={() => onInstalled(peer, false)}
+              />
+            ))}
+          </ul>
+        )}
+        {fixes.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            {onUndo && (
-              <Button size="sm" variant="outline" disabled={pending} onClick={onUndo}>
-                Undo
-              </Button>
-            )}
-            {why.fixes.map((fix) => {
+            {fixes.map((fix) => {
               const { key, label, title, onClick } = button(fix)
               const points: React.ComponentProps<"button"> =
                 fix.kind === "link"
@@ -800,6 +840,17 @@ function Answer({
               )
             })}
           </div>
+        )}
+        {onUndo && (
+          // not one more button: next to the devices, it must not look like a way to take back their marks
+          <button
+            type="button"
+            className={cn(textLink, "justify-self-start text-sm")}
+            aria-disabled={pending}
+            onClick={() => pending || onUndo()}
+          >
+            Undo the new link
+          </button>
         )}
         {would && (
           <p id={scope} className="text-sm wrap-anywhere text-muted-foreground">

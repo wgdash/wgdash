@@ -6,8 +6,17 @@ running version's section afterward.
 ## v0.1.37
 
 - A double-click on **Allow** in the access matrix no longer closes the new link again at once, and one on **Turn on** no longer turns the exit peer off again.
-- **An exit peer that is not connected comes with the next step.** The map and the access matrix say what the network waits for, and show the config of a peer that never connected or lead to the Peers page.
+- **An exit peer that is not connected comes with the next step.** The map and the access matrix say what the network waits for, and show the config of a peer that never connected or lead to the peer on the Peers page.
 - Before you link networks, the page also names the devices that will need a new config. Afterward it says when a LAN has to wait for one.
+- **Every browser now sees which devices still need their new config.** wgdash keeps these reminders on the server, and in backups, instead of in the browser that made the link. Reminders from before this update are not carried over.
+- The answer in the access matrix can mark a device as installed, and names the LANs behind a peer that the other one gets to.
+- **The config dialog says when a device still needs that config**, and for which networks, instead of only "Connected". You can mark it as installed there.
+- The column names of the access matrix stay in view, also with few peers. On narrow screens, a matrix that is taller than the screen scrolls inside its card.
+- **Applied plan** shows the names of the networks beside the nftables rules and routes, and **Refresh** says when it is done.
+- After you link networks, the message also says which of the devices are not connected.
+- Selecting a network under **Internet trouble** always shows that network on the map, also when the mouse comes to rest on something else.
+- After you close one of two ways between networks, the message starts with what was closed.
+- The keyboard focus no longer gets lost on the map when the mouse rests on another network.
 - In **Network links**, Tab stops at one box and the arrow keys go to the others, as in the access matrix.
 - Wide tables on the Routing page are shaded at the edge as long as more columns follow. On a touch screen, the result of a new link starts with the LANs it opened.
 

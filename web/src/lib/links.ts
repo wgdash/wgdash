@@ -1,4 +1,4 @@
-import type { AppState, Network, Peer } from "@/lib/api"
+import type { AppState, LinkNote, Network, Peer } from "@/lib/api"
 import { listText } from "@/lib/format"
 import { isInside, overlap } from "@/lib/prefix"
 
@@ -39,6 +39,12 @@ export function describeLink(l: Links, a: Net, b: Net): { title: string; descrip
     description: `Peers in ${to.name} can reply, but not connect back.`,
   }
 }
+
+/** What was just done to the way from a to b, in words. First what changed, then what stayed as it was. */
+export const describeStep = (now: Links, a: Net, b: Net): string =>
+  !allows(now, a.id, b.id) && allows(now, b.id, a.id)
+    ? `${a.name} can no longer connect to ${b.name}. ${b.name} can still connect to ${a.name}`
+    : describeLink(now, a, b).title
 
 type Device = Pick<Peer, "name" | "network_id" | "enabled" | "effective_routing" | "routed_subnets" | "site_nat">
 
@@ -91,22 +97,39 @@ export function waiting(peers: (Device & Pick<Peer, "id">)[], notes: string[]): 
   return all
 }
 
-/** The notes once this device has its new config for these links, without the links no device waits for any more. */
-export function markInstalled(peers: (Device & Pick<Peer, "id">)[], notes: string[], links: string[], peer: string) {
-  const next = [...new Set([...notes, ...links.map((l) => doneKey(l, peer))])]
-  const over = links.filter((l) => {
-    const [a, b] = l.split("|")
-    return !stillLate(peers, next, a, b).length
-  })
-  return { all: next, left: next.filter((k) => !over.some((l) => k === l || k.startsWith(`${l}|`))) }
+/** The notes on the links there are, as the functions here read them. The server also keeps those of removed links. */
+export const notesOn = (state: Links, notes: LinkNote[]): string[] =>
+  notes
+    .filter(({ a, b }) => allows(state, a, b) || allows(state, b, a))
+    .flatMap(({ a, b, done }) => [pairKey(a, b), ...done.map((p) => doneKey(pairKey(a, b), p))])
+
+/** The links this device still needs its new config for, and the networks it would reach, or be reached from. */
+export function needsConfig(
+  state: Links & { networks: Net[]; peers: (Device & Pick<Peer, "id">)[]; link_notes: LinkNote[] },
+  peer: Device & Pick<Peer, "id">,
+): { links: string[]; networks: string[] } {
+  const links = learnsRoutes(peer)
+    ? [...waiting(state.peers, notesOn(state, state.link_notes))].flatMap(([key, ids]) =>
+        ids.has(peer.id) ? [key] : [],
+      )
+    : []
+  const others = links.map((key) => key.split("|").find((id) => id !== peer.network_id))
+  return { links, networks: state.networks.filter((n) => others.includes(n.id)).map((n) => n.name) }
 }
 
-/** Takes that back. A link that was dropped from the notes returns with the other devices that are done, from `all`. */
-export function unmarkInstalled(notes: string[], all: string[], links: string[], peer: string) {
-  const back = links.flatMap((l) => all.filter((k) => k === l || k.startsWith(`${l}|`)))
-  const undone = links.map((l) => doneKey(l, peer))
-  return [...new Set([...notes, ...back])].filter((k) => !undone.includes(k))
+/** What the server notes when these two networks are linked: nobody has the new config yet. */
+export const noteLink = (notes: LinkNote[], from: string, to: string): LinkNote[] => {
+  const [a, b] = [from, to].sort()
+  return [...notes.filter((n) => n.a !== a || n.b !== b), { a, b, done: [] }]
 }
+
+/** What it notes when a device has its new config for these links, or not after all. */
+export const noteInstalled = (notes: LinkNote[], links: string[], peer: string, installed: boolean): LinkNote[] =>
+  notes.map((n) => {
+    if (!links.includes(pairKey(n.a, n.b))) return n
+    const others = n.done.filter((id) => id !== peer)
+    return { ...n, done: installed ? [...others, peer] : others }
+  })
 
 /** What is left to do on the other devices when a peer in this network gets these LANs behind it. */
 export function newLanHint(

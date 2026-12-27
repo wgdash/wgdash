@@ -51,6 +51,8 @@ export interface Peer {
   public_ipv4_resolved: string
 }
 
+export type LinkNote = { a: string; b: string; done: string[] }
+
 export interface AppState {
   settings: {
     endpoint: string
@@ -72,6 +74,8 @@ export interface AppState {
   links: [string, string][]
   /** [from, to]: peers in from may connect to those in to, which can only reply */
   one_way: [string, string][]
+  /** links whose devices may still have the old config, and the peers that are done; also of removed links */
+  link_notes: LinkNote[]
   last_apply: { errors: string[]; at: number }
   warnings: string[]
   dry_run: boolean

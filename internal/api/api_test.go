@@ -94,6 +94,12 @@ func TestAPIFlow(t *testing.T) {
 	if code, _, _ := c.do("PUT", "/api/links", `{"links":[["`+nid+`","`+n2+`"]]}`, true); code != 200 {
 		t.Fatal("links")
 	}
+	if code, r, _ := c.do("PUT", "/api/peers/"+pid+"/installed", `{"links":[["`+nid+`","`+n2+`"]],"installed":true}`, true); code != 200 {
+		t.Fatalf("installed: %d %v", code, r)
+	}
+	if _, _, raw := c.do("GET", "/api/state", "", false); !strings.Contains(raw, `"done":["`+pid+`"]`) {
+		t.Fatalf("no note on the new link: %s", raw)
+	}
 	if _, _, plan := c.do("GET", "/api/plan", "", false); !strings.Contains(plan, "lookup 51801") || !strings.Contains(plan, "redacted") {
 		t.Fatalf("plan = %s", plan)
 	}
