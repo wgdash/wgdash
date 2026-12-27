@@ -93,6 +93,18 @@ export function internetOf(state: State, n: Network, status?: Status): Internet 
   }
 }
 
+/** What to do about an exit peer that is not connected. One that never was may not have its config yet. */
+export function exitHelp({ exit, away }: Internet): { text: string; config: boolean } | undefined {
+  if (!exit || !away) return
+  const config = away.startsWith("never")
+  return {
+    text: config
+      ? `Its network has internet once ${exit.name} connects. Install its config on that device.`
+      : `Its network has internet again once ${exit.name} connects. Check that the device is on and online.`,
+    config,
+  }
+}
+
 /**
  * What a link still waits for, if it is one of the new ones (as the notes on them say), whose devices may have
  * the old config. Devices that send everything into the tunnel know the way already: with one of them on each

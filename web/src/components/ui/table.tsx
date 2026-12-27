@@ -2,11 +2,41 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+/** Shades the right edge as long as more columns follow. The cut can fall between two of them, where nothing shows it. */
+function MoreColumns({ of }: { of: React.RefObject<HTMLDivElement | null> }) {
+  const [more, setMore] = React.useState(false)
+  React.useEffect(() => {
+    const box = of.current
+    if (!box) return
+    const look = () => setMore(box.scrollWidth - box.clientWidth - box.scrollLeft > 1)
+    const ro = new ResizeObserver(look)
+    ro.observe(box)
+    if (box.firstElementChild) ro.observe(box.firstElementChild)
+    box.addEventListener("scroll", look, { passive: true })
+    return () => {
+      ro.disconnect()
+      box.removeEventListener("scroll", look)
+    }
+  }, [of])
   return (
-    <div data-slot="table-container" className="relative w-full overflow-x-auto">
-      <table data-slot="table" className={cn("w-full caption-bottom text-sm", className)} {...props} />
-    </div>
+    <div
+      aria-hidden
+      data-more={more || undefined}
+      className="pointer-events-none absolute inset-y-0 right-0 z-20 w-6 bg-linear-to-l from-foreground/15 to-transparent opacity-0 transition-opacity data-more:opacity-100"
+    />
+  )
+}
+
+/** With `more`, inside something positioned, the table shows when it goes on to the right. */
+function Table({ className, more, ...props }: React.ComponentProps<"table"> & { more?: boolean }) {
+  const box = React.useRef<HTMLDivElement>(null)
+  return (
+    <>
+      <div ref={box} data-slot="table-container" className="relative w-full overflow-x-auto">
+        <table data-slot="table" className={cn("w-full caption-bottom text-sm", className)} {...props} />
+      </div>
+      {more && <MoreColumns of={box} />}
+    </>
   )
 }
 

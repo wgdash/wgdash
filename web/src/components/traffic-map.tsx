@@ -11,12 +11,14 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
+import { usePeerDialogs } from "@/components/peer-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import type { AppState, Network, Peer, Status } from "@/lib/api"
 import type { Links } from "@/lib/links"
 import {
   describePaths,
+  exitHelp,
   gets,
   type Internet,
   internetOf,
@@ -217,6 +219,29 @@ export function ExitButton({ exit, exits }: { exit?: Peer; exits: ExitSwitch }) 
       {exit.enabled ? "Undo" : `Turn on ${exit.name}`}
       {exit.enabled && <span className="sr-only">: turn off {exit.name} again</span>}
     </button>
+  )
+}
+
+/** What to do about an exit peer that is not connected, next to the button above. */
+export function ExitHelp({ internet, short }: { internet: Internet; short?: boolean }) {
+  const dialogs = usePeerDialogs()
+  const help = exitHelp(internet)
+  if (!help) return null
+  return (
+    <>
+      {!short && <span className="basis-full wrap-anywhere whitespace-normal text-muted-foreground">{help.text}</span>}
+      <button
+        type="button"
+        className={textLink}
+        title={short ? help.text : undefined}
+        onClick={() => (help.config ? dialogs.showConfig(internet.exit!.id) : (location.hash = "peers"))}
+      >
+        {help.config ? "Show config" : "Go to Peers"}
+        <span className="sr-only">
+          {help.config ? " of" : " to check"} {internet.exit!.name}
+        </span>
+      </button>
+    </>
   )
 }
 
@@ -627,6 +652,7 @@ export function TrafficMap({
                 {internet.text}
               </span>
               <ExitButton exit={internet.exit} exits={exits} />
+              <ExitHelp internet={internet} />
               {internet.fault?.settings && (
                 <button type="button" className={textLink} onClick={() => (location.hash = "settings")}>
                   Open Settings

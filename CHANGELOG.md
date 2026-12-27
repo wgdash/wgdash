@@ -3,6 +3,14 @@
 Release notes for wgdash. The dashboard shows a new version's section before you update, and the
 running version's section afterward.
 
+## v0.1.37
+
+- A double-click on **Allow** in the access matrix no longer closes the new link again at once, and one on **Turn on** no longer turns the exit peer off again.
+- **An exit peer that is not connected comes with the next step.** The map and the access matrix say what the network waits for, and show the config of a peer that never connected or lead to the Peers page.
+- Before you link networks, the page also names the devices that will need a new config. Afterward it says when a LAN has to wait for one.
+- In **Network links**, Tab stops at one box and the arrow keys go to the others, as in the access matrix.
+- Wide tables on the Routing page are shaded at the edge as long as more columns follow. On a touch screen, the result of a new link starts with the LANs it opened.
+
 ## v0.1.36
 
 - The project moved to [github.com/wgdash/wgdash](https://github.com/wgdash/wgdash). The installer, `wgdash update`, the update check and the links in the dashboard now use the new address. Older versions keep updating: GitHub forwards the old address. If you saved the install command in a script, replace `9zigen/wgdash` with `wgdash/wgdash`.

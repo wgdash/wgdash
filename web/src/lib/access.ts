@@ -80,7 +80,10 @@ export function reason(state: State & Links, a: Peer, b: Peer, newLinks: string[
       late,
       away,
       text: text.filter(Boolean).join(" "),
-      fixes: late.map((peer) => ({ kind: "config", peer })),
+      // one that never connected may not have its config at all
+      fixes: [a, b]
+        .filter((p) => late.includes(p) || awayText(p, status)?.startsWith("never"))
+        .map((peer) => ({ kind: "config", peer })),
     }
   }
 
@@ -142,22 +145,53 @@ export function changes(state: State & Links, next: Links): { gained: Set<string
 /**
  * The LANs that open or close along with these connections, in a sentence, or nothing. The server lets a link
  * into everything behind the peers of a network, so this counts also while a device waits for its new config.
+ * Once it is done, it says so of the ones that are `late`.
  */
-export function describeLans(state: State, { gained, lost }: ReturnType<typeof changes>, done = false): string {
+export function describeLans(
+  state: State,
+  { gained, lost }: ReturnType<typeof changes>,
+  done = false,
+  late: Peer[] = [],
+): string {
   const ids = new Set([...(gained.size ? gained : lost)].map((k) => k.split(">")[1]))
   const sites = state.peers.filter((p) => ids.has(p.id) && p.routed_subnets?.length)
   if (!sites.length) return ""
   const names = sites.map((p) => `${p.name} (${p.routed_subnets.join(", ")})`)
   const list = listText(names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names)
   const many = sites.length > 1
+  // by name, as this can be the first thing that is said
+  const from = new Set([...(gained.size ? gained : lost)].map((k) => k.split(">")[0]))
+  const them = listText(
+    state.networks.filter((n) => state.peers.some((p) => p.network_id === n.id && from.has(p.id))).map((n) => n.name),
+  )
+  const wait = sites.filter((p) => late.includes(p)).map((p) => p.name)
+  const but = `, but ${listText(wait)} ${wait.length > 1 ? "need their new configs" : "needs its new config"} first`
   const what = gained.size
     ? done
-      ? `${many ? "are" : "is"} open to them too`
+      ? `${many ? "are" : "is"} open to ${them} too${wait.length ? but : ""}`
       : "would open too"
     : done
-      ? `${many ? "are" : "is"} closed to them too`
+      ? `${many ? "are" : "is"} closed to ${them} too`
       : "would close too"
   return `The LAN${many ? "s" : ""} behind ${list} ${what}.`
+}
+
+/** The devices that would need a new config before they can use the link from a to b, in a sentence, or nothing. */
+export function describeLate(
+  state: State & Links,
+  { gained }: ReturnType<typeof changes>,
+  a: string,
+  b: string,
+  notes: string[],
+): string {
+  if (!gained.size) return ""
+  // the way back came with the same addresses
+  const known = allows(state, a, b) || allows(state, b, a)
+  const late = (known ? stillLate(state.peers, notes, a, b) : lateFor(state.peers, a, b)).filter(learnsRoutes)
+  if (!late.length) return ""
+  const names = late.map((p) => p.name)
+  const list = listText(names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names)
+  return `${list} would need ${names.length > 1 ? "new configs" : "a new config"} first.`
 }
 
 /** What changed links do right away, before the server says so: who reaches whom, as it will work it out. */

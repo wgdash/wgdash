@@ -24,7 +24,8 @@ import {
 import { AccessMatrix, behindNames } from "@/components/access-matrix"
 import { usePeerDialogs } from "@/components/peer-dialog"
 import { type ExitSwitch, textLink, TrafficMap } from "@/components/traffic-map"
-import { atOnce, changes, describeChanges, describeLans, withLinks } from "@/lib/access"
+import { atOnce, changes, describeChanges, describeLans, describeLate, withLinks } from "@/lib/access"
+import { stepFrom, tabStop } from "@/lib/grid"
 import { cn } from "@/lib/utils"
 
 /** The first column of the links: it stays in view when the table scrolls sideways. */
@@ -191,6 +192,10 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
     text: string
     matrix: boolean
   }>()
+  // Undo comes where the button was that it takes back, and the other way round: the second click of a
+  // double-click must not land on it
+  const changedAt = React.useRef(-Infinity)
+  const isDoubleClick = () => performance.now() - changedAt.current < 500
   const toggle = (a: string, b: string, open: boolean, { undoing = false, matrix = false } = {}) => {
     const from = nets.find((n) => n.id === a)
     const to = nets.find((n) => n.id === b)
@@ -204,6 +209,7 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
     const did = changes(now, next)
     const who = did.gained.size || did.lost.size ? describeChanges(now, did, true) : description
     const onSaved = () => {
+      changedAt.current = performance.now()
       setMarked([])
       setFollowed(a)
       const key = pairKey(a, b)
@@ -215,10 +221,14 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
       const notes = isNew && !undoing ? [...others, key] : linked ? had : others
       saveNotes(notes)
       // the list below names the devices that have to wait, so this is for the others
-      const waits = open && stillLate(now.peers, notes, a, b).length > 0
+      const waiting = open ? stillLate(now.peers, notes, a, b) : []
+      const waits = waiting.length > 0
       const soon = atOnce(now, did, a, b)
       const already = waits ? (soon.gained.size > 0 ? describeChanges(now, soon, true) : "") : who
-      const text = [`${title}.`, already, describeLans(now, did, true)].filter(Boolean).join(" ")
+      const lans = describeLans(now, did, true, waiting)
+      // nothing said it before on a touch screen, where no one can point at a box
+      const lansFirst = open && !matrix && matchMedia("(pointer: coarse)").matches
+      const text = (lansFirst ? [lans, `${title}.`, already] : [`${title}.`, already, lans]).filter(Boolean).join(" ")
       setDone({ a, b, open, undone: undoing, text, matrix })
     }
     setLinks.mutate({ next, onSaved }, { onError: (e) => toast.error(e.message) })
@@ -235,12 +245,14 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
   const exits: ExitSwitch = {
     justOn,
     pending: setPeer.isPending,
-    set: (peer, enabled) =>
+    set: (peer, enabled) => {
+      if (isDoubleClick()) return
       setPeer.mutate(
         { peer, enabled },
         {
           onError: (e) => toast.error(e.message),
           onSuccess: () => {
+            changedAt.current = performance.now()
             // stays when it is turned off again: the button must not be gone until the page knows that
             if (enabled) setJustOn(peer.id)
             setExitNews(
@@ -250,7 +262,8 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
             )
           },
         },
-      ),
+      )
+    },
   }
   const plan = usePlan()
   // a shorter tab must not pull the page, and the tabs with it, away from the mouse
@@ -280,6 +293,18 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
   const [pointed, setPointed] = React.useState<[string, string] | null>(null)
   const next = pointed && setWay(state, pointed[0], pointed[1], !allows(state, pointed[0], pointed[1]))
   const preview = next ? changes(state, next) : undefined
+  // Tab stops at one box, and the arrow keys go on from there, as in the matrix
+  const [cursor, setCursor] = React.useState<readonly [number, number]>([0, 1])
+  const stop = tabStop(cursor, nets.length)
+  const moveTo = (e: React.KeyboardEvent, i: number, j: number) => {
+    const to = stepFrom(e.key, i, j)
+    if (!to) return
+    e.preventDefault()
+    const [a, b] = to.map((x) => nets[x]?.id)
+    const next = linksBox.current?.querySelector<HTMLElement>(`[data-link="${a}>${b}"]`)
+    next?.focus({ preventScroll: true })
+    next?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }
   const nameOf = (id: string) => nets.find((n) => n.id === id)?.name ?? id
 
   return (
@@ -290,9 +315,10 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
         status={status}
         exits={exits}
         newLinks={notes}
-        undo={canUndo?.open ? { from: canUndo.a, to: canUndo.b, run: () => undo!(true) } : undefined}
+        undo={canUndo?.open ? { from: canUndo.a, to: canUndo.b, run: () => isDoubleClick() || undo!(true) } : undefined}
         onFollow={showOnMap}
         onAllow={(a, b) => {
+          if (isDoubleClick()) return
           setPointed(null)
           toggle(a.id, b.id, true, { matrix: true })
         }}
@@ -320,75 +346,89 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
             {nets.length < 2 ? (
               <p className="text-sm text-muted-foreground">Add a second network to link networks together.</p>
             ) : (
-              <div className="[&>[data-slot=table-container]]:scroll-pl-36">
+              <div>
                 {/* above the boxes, as the matrix may be out of view; keeps its line, so they don't move */}
                 <div className="@container">
-                  <p className="mb-2 min-h-[2lh] text-sm text-muted-foreground pointer-coarse:hidden">
+                  <p className="mb-2 min-h-[3lh] text-sm text-muted-foreground @min-[40rem]:min-h-[2lh] pointer-coarse:hidden">
                     {!preview && "Point at a box to see what it would change."}
                     {/* only what a box would do is news, not the hint that comes back after it */}
                     <span role="status">
                       {pointed &&
                         preview &&
-                        `From ${nameOf(pointed[0])} to ${nameOf(pointed[1])}: ${describeChanges(state, preview)} ${describeLans(state, preview)}`}
+                        [
+                          `From ${nameOf(pointed[0])} to ${nameOf(pointed[1])}:`,
+                          describeChanges(state, preview),
+                          describeLans(state, preview),
+                          describeLate(state, preview, pointed[0], pointed[1], notes),
+                        ].join(" ")}
                     </span>
                   </p>
                 </div>
-                <Table aria-label="Network links" className="[&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead scope="col" className={names}>
-                        From ↓ / to →
-                      </TableHead>
-                      {nets.map((n) => (
-                        <TableHead key={n.id} scope="col" className="text-center">
-                          {n.name}
+                <div className="relative [&>[data-slot=table-container]]:scroll-pl-36">
+                  <Table more aria-label="Network links" className="[&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead scope="col" className={names}>
+                          From ↓ / to →
                         </TableHead>
-                      ))}
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {nets.map((a) => (
-                      <TableRow key={a.id} className="hover:bg-transparent">
-                        <th scope="row" className={cn(names, "p-2 text-left align-middle wrap-anywhere")}>
-                          <div className="font-medium">{a.name}</div>
-                          <div className="font-mono text-xs font-normal text-muted-foreground">{a.cidr}</div>
-                        </th>
-                        {nets.map((b) => (
-                          <TableCell
-                            key={b.id}
-                            className="text-center [&:has([role=checkbox])]:pr-2"
-                            onPointerEnter={(e) =>
-                              e.pointerType === "mouse" && a.id !== b.id && setPointed([a.id, b.id])
-                            }
-                            onPointerLeave={() => setPointed(null)}
-                          >
-                            {a.id === b.id ? (
-                              // the same dot as in the matrix, where a dash means no access
-                              <span className="text-muted-foreground">·</span>
-                            ) : (
-                              <Checkbox
-                                data-link={`${a.id}>${b.id}`}
-                                className="relative after:absolute after:-inset-3 after:content-['']"
-                                aria-label={`${a.name} can connect to ${b.name}`}
-                                checked={allows(state, a.id, b.id)}
-                                // not disabled, which would take the focus away from the box just ticked
-                                aria-disabled={setLinks.isPending}
-                                onFocus={(e) => e.target.matches(":focus-visible") && setPointed([a.id, b.id])}
-                                onBlur={() => setPointed(null)}
-                                onCheckedChange={(v) => {
-                                  if (setLinks.isPending) return
-                                  // done: showing how to undo it right away would only confuse
-                                  setPointed(null)
-                                  toggle(a.id, b.id, v === true)
-                                }}
-                              />
-                            )}
-                          </TableCell>
+                        {nets.map((n) => (
+                          <TableHead key={n.id} scope="col" className="text-center">
+                            {n.name}
+                          </TableHead>
                         ))}
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {nets.map((a, i) => (
+                        <TableRow key={a.id} className="hover:bg-transparent">
+                          <th scope="row" className={cn(names, "p-2 text-left align-middle wrap-anywhere")}>
+                            <div className="font-medium">{a.name}</div>
+                            <div className="font-mono text-xs font-normal text-muted-foreground">{a.cidr}</div>
+                          </th>
+                          {nets.map((b, j) => (
+                            <TableCell
+                              key={b.id}
+                              className="text-center [&:has([role=checkbox])]:pr-2"
+                              onPointerEnter={(e) =>
+                                e.pointerType === "mouse" && a.id !== b.id && setPointed([a.id, b.id])
+                              }
+                              onPointerLeave={() => setPointed(null)}
+                            >
+                              {a.id === b.id ? (
+                                // the same dot as in the matrix, where a dash means no access
+                                <span className="text-muted-foreground">·</span>
+                              ) : (
+                                <Checkbox
+                                  data-link={`${a.id}>${b.id}`}
+                                  className="relative after:absolute after:-inset-3 after:content-['']"
+                                  aria-label={`${a.name} can connect to ${b.name}`}
+                                  checked={allows(state, a.id, b.id)}
+                                  // not disabled, which would take the focus away from the box just ticked
+                                  aria-disabled={setLinks.isPending}
+                                  tabIndex={stop[0] === i && stop[1] === j ? 0 : -1}
+                                  onKeyDown={(e) => moveTo(e, i, j)}
+                                  onFocus={(e) => {
+                                    setCursor([i, j])
+                                    if (e.target.matches(":focus-visible")) setPointed([a.id, b.id])
+                                  }}
+                                  onBlur={() => setPointed(null)}
+                                  onCheckedChange={(v) => {
+                                    if (setLinks.isPending) return
+                                    // not every browser focuses a box that is clicked
+                                    setCursor([i, j])
+                                    // done: showing how to undo it right away would only confuse
+                                    setPointed(null)
+                                    toggle(a.id, b.id, v === true)
+                                  }}
+                                />
+                              )}
+                            </TableCell>
+                          ))}
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
               </div>
             )}
             {/* below the boxes, so that they stay where they are; there from the start, for screen readers */}
@@ -404,6 +444,7 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
                   className={cn(textLink, "text-sm")}
                   aria-disabled={setLinks.isPending}
                   onClick={() => {
+                    if (isDoubleClick()) return
                     // back to the box, as this button goes away
                     linksBox.current?.querySelector<HTMLElement>(`[data-link="${done!.a}>${done!.b}"]`)?.focus()
                     setPointed(null)
@@ -421,7 +462,7 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
                 </p>
                 <p className="text-sm text-muted-foreground">
                   The server applies a link at once, but a device only learns the other network's addresses from its
-                  config. Until it has the new one, it can't use the link. Devices not listed here need nothing new.
+                  config. Without the new one, it can't use the link. Devices not listed here need nothing new.
                 </p>
                 <ul className="mt-2 grid gap-3">
                   {[...reminders].map(([p, links]) => (

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import type { Network, Peer, Status } from "@/lib/api"
 import {
   describePaths,
+  exitHelp,
   gets,
   internetOf,
   isEmpty,
@@ -92,6 +93,20 @@ describe("what is in a network", () => {
     const { own, none } = withoutInternet({ ...state, peers }, atios)
     expect(own).toEqual([])
     expect(none.map((p) => p.id)).toEqual(["stuck"])
+  })
+})
+
+describe("exitHelp", () => {
+  const exit = peer("jeho", "atios")
+  const open = { open: true, text: "" }
+
+  it("offers the config to one that never connected, and has another look at one that did", () => {
+    expect(exitHelp({ ...open, exit, away: "never connected" })).toMatchObject({ config: true })
+    expect(exitHelp({ ...open, exit, away: "last seen 2h ago" })).toMatchObject({ config: false })
+  })
+  it("says nothing while it works, or for the VPS", () => {
+    expect(exitHelp({ ...open, exit })).toBeUndefined()
+    expect(exitHelp(open)).toBeUndefined()
   })
 })
 

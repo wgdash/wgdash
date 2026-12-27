@@ -20,15 +20,26 @@ import {
 import { InternetBadge } from "@/components/peer-badges"
 import { usePeerDialogs } from "@/components/peer-dialog"
 import { awayText } from "@/components/peer-status"
-import { ExitButton, type ExitSwitch, textLink } from "@/components/traffic-map"
+import { ExitButton, ExitHelp, type ExitSwitch, textLink } from "@/components/traffic-map"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { changes, describeChanges, describeLans, type Fix, reason, type Reason, type Way, wayOf } from "@/lib/access"
+import {
+  changes,
+  describeChanges,
+  describeLans,
+  describeLate,
+  type Fix,
+  reason,
+  type Reason,
+  type Way,
+  wayOf,
+} from "@/lib/access"
 import type { AppState, Network, Peer, Status } from "@/lib/api"
 import { listText } from "@/lib/format"
+import { stepFrom, tabStop } from "@/lib/grid"
 import { learnsRoutes, pairKey, setWay, waiting } from "@/lib/links"
 import { internetOf, isEmpty, publicIn } from "@/lib/traffic-paths"
 import { cn } from "@/lib/utils"
@@ -158,9 +169,12 @@ export function AccessMatrix({
   const troubleWith = (p: Peer) => {
     const net = state.networks.find((n) => n.id === p.network_id)
     if (!net || p.no_internet || !["exit", "blocked"].includes(p.internet)) return
-    const { fault, away, text, exit } = internetOf(state, net, status)
+    const internet = internetOf(state, net, status)
+    const { fault, away, text, exit } = internet
     // like the badge it stands for: "via" fits where "blocked" does not
-    return fault || away ? { text: text.replace(/^Through/, "via").replace(/^Blocked/, "blocked"), exit } : undefined
+    return fault || away
+      ? { text: text.replace(/^Through/, "via").replace(/^Blocked/, "blocked"), exit, internet }
+      : undefined
   }
   const troubled = state.networks.filter((n) => peers.some((p) => p.network_id === n.id && troubleWith(p)))
   const exposed = state.networks.flatMap((n) => publicIn(state, n)).map((p) => p.name)
@@ -191,16 +205,14 @@ export function AccessMatrix({
   const b = asked && peers.find((p) => p.id === asked[1])
   const why = a && b ? reason(state, a, b, newLinks, status) : undefined
   // the one mark that Tab stops at; from there, the arrow keys go on
-  const at = cursor[0] < peers.length && cursor[1] < peers.length && cursor[0] !== cursor[1] ? cursor : [0, 1]
+  const at = tabStop(cursor, peers.length)
 
   const move = (e: React.KeyboardEvent, i: number, j: number) => {
     if (e.key === "Escape" && asked) return setAsked(null)
-    const step = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key]
-    if (!step) return
+    const to = stepFrom(e.key, i, j)
+    if (!to) return
     e.preventDefault()
-    let [r, c] = [i + step[0], j + step[1]]
-    // over the dot where a peer meets itself
-    if (r === c) [r, c] = [r + step[0], c + step[1]]
+    const [r, c] = to
     const next = grid.current?.querySelector<HTMLElement>(`[data-cell="${r}-${c}"]`)
     next?.focus({ preventScroll: true })
     next?.scrollIntoView({ block: "nearest", inline: "nearest" })
@@ -250,7 +262,7 @@ export function AccessMatrix({
         )}
         <div
           className={cn(
-            "@container min-w-0 [&>[data-slot=table-container]]:scroll-pr-3 [&>[data-slot=table-container]]:scroll-pl-48 max-sm:[&>[data-slot=table-container]]:scroll-pl-32",
+            "@container relative min-w-0 [&>[data-slot=table-container]]:scroll-pr-3 [&>[data-slot=table-container]]:scroll-pl-48 max-sm:[&>[data-slot=table-container]]:scroll-pl-32",
             // a long one scrolls in place, or its headings would be gone after a few rows
             peers.length > MANY &&
               "[&>[data-slot=table-container]]:max-h-[80svh] [&>[data-slot=table-container]]:scroll-pt-28",
@@ -261,6 +273,7 @@ export function AccessMatrix({
           <Table
             ref={grid}
             aria-label="Access matrix"
+            more
             className="[&_td:first-child]:pl-0 [&_th:first-child]:pl-0"
             onPointerOver={lightColumn}
             onPointerLeave={(e) => clearColumn(e.currentTarget)}
@@ -453,7 +466,13 @@ export function AccessMatrix({
                               return (
                                 <span className="grid w-max justify-items-start gap-0.5 text-xs">
                                   <InternetBadge peer={row} state={state} trouble={trouble?.text} />
-                                  {first === row && <ExitButton exit={trouble?.exit} exits={exits} />}
+                                  {trouble && first === row && (
+                                    <span className="flex max-w-72 flex-wrap items-center gap-x-3">
+                                      <ExitButton exit={trouble.exit} exits={exits} />
+                                      {/* in full only as the answer to the button; the map always says it */}
+                                      <ExitHelp internet={trouble.internet} short={exits.justOn !== trouble.exit?.id} />
+                                    </span>
+                                  )}
                                 </span>
                               )
                             })()}
@@ -487,6 +506,7 @@ export function AccessMatrix({
                                   b={b}
                                   why={why!}
                                   state={state}
+                                  newLinks={newLinks}
                                   onAllow={(from, to) => {
                                     // the button is about to go, and the focus with it
                                     focusAsked()
@@ -651,6 +671,7 @@ function Answer({
   b,
   why,
   state,
+  newLinks,
   onAllow,
   onPoint,
   pending,
@@ -661,6 +682,7 @@ function Answer({
   b: Peer
   why: Reason
   state: AppState
+  newLinks: string[]
   onAllow: (from: Network, to: Network) => void
   onPoint: (link: [from: string, to: string] | null) => void
   pending: boolean
@@ -782,7 +804,11 @@ function Answer({
         {would && (
           <p id={scope} className="text-sm wrap-anywhere text-muted-foreground">
             {would.gained.size
-              ? `${describeChanges(state, would)} ${describeLans(state, would)}`
+              ? [
+                  describeChanges(state, would),
+                  describeLans(state, would),
+                  describeLate(state, would, link.from.id, link.to.id, newLinks),
+                ].join(" ")
               : "Allow opens nothing on its own."}
           </p>
         )}

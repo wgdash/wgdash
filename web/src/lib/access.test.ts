@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest"
 
-import { atOnce, changes, describeChanges, describeLans, reachesWith, reason, withLinks } from "@/lib/access"
+import {
+  atOnce,
+  changes,
+  describeChanges,
+  describeLans,
+  describeLate,
+  reachesWith,
+  reason,
+  withLinks,
+} from "@/lib/access"
 import type { Network, Peer, Status } from "@/lib/api"
 import { type Links, setWay } from "@/lib/links"
 
@@ -34,6 +43,32 @@ const base = () => [
 ]
 const nets = [net("main"), net("atios"), net("knx", { isolate: true })]
 
+describe("describeLate", () => {
+  const none: Links = { links: [], one_way: [] }
+  const late = (links: Links, notes: string[] = [], over: Partial<Peer> = {}) => {
+    const s = setup(
+      nets,
+      base().map((p) => (p.id === "mac" ? { ...p, ...over } : p)),
+      links,
+    )
+    return describeLate(s, changes(s, setWay(s, "atios", "main", true)), "atios", "main", notes)
+  }
+
+  it("names the devices a new link would wait for", () => {
+    expect(late(none)).toBe("mac, jeho and janick would need new configs first.")
+    expect(late(none, [], { effective_routing: "full" })).toBe("jeho and janick would need new configs first.")
+  })
+  it("knows that the way back needs no other config, unless the first one is still missing", () => {
+    expect(late(oneWay)).toBe("")
+    expect(late(oneWay, ["atios|main", "atios|main|mac", "atios|main|jeho"])).toBe(
+      "janick would need a new config first.",
+    )
+  })
+  it("says nothing when nobody could connect anyway", () => {
+    expect(late(none, [], { enabled: false })).toBe("")
+  })
+})
+
 describe("describeLans", () => {
   const lan = (id: string, over: Partial<Peer> = {}) =>
     base().map((p) => (p.id === id ? { ...p, routed_subnets: ["192.168.1.0/24"], ...over } : p))
@@ -45,12 +80,21 @@ describe("describeLans", () => {
 
   it("names the LANs that a link opens as well", () => {
     expect(describeLans(...open(lan("jeho")))).toBe("The LAN behind jeho (192.168.1.0/24) would open too.")
-    expect(describeLans(...open(lan("jeho")), true)).toBe("The LAN behind jeho (192.168.1.0/24) is open to them too.")
+    expect(describeLans(...open(lan("jeho")), true)).toBe("The LAN behind jeho (192.168.1.0/24) is open to main too.")
   })
   it("leaves out LANs on the side that connects, of other networks, and of peers that are off", () => {
     expect(describeLans(...open(lan("mac")))).toBe("")
     expect(describeLans(...open(lan("roin")))).toBe("")
     expect(describeLans(...open(lan("jeho", { enabled: false })))).toBe("")
+  })
+  it("says which of them still wait for their config, once it is done", () => {
+    const [s, did] = open(lan("jeho"))
+    const [jeho, janick] = ["jeho", "janick"].map((id) => s.peers.find((p) => p.id === id)!)
+    expect(describeLans(s, did, true, [jeho])).toBe(
+      "The LAN behind jeho (192.168.1.0/24) is open to main too, but jeho needs its new config first.",
+    )
+    // it has no LAN, so it holds nothing up here
+    expect(describeLans(s, did, true, [janick])).toBe("The LAN behind jeho (192.168.1.0/24) is open to main too.")
   })
   it("says which ones close", () => {
     const s = setup(nets, lan("jeho"), oneWay)
@@ -84,6 +128,8 @@ describe("reason, with who is connected", () => {
     const r = reason(s, peers[0], peers[1], [], status)
     expect(r).toMatchObject({ way: "forth", away: [{ id: "jeho" }] })
     expect(r.text).toBe("mac can connect to jeho, which can only reply. jeho has never connected.")
+    // it may not have its config yet
+    expect(r.fixes).toEqual([{ kind: "config", peer: peers[1] }])
   })
   it("does not call a peer disconnected that only sends no keepalive", () => {
     expect(reason(s, peers[0], peers[2], [], status).text).toContain("nas was last seen 2h ago.")
