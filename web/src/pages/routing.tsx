@@ -79,6 +79,27 @@ function Code({
   )
 }
 
+/**
+ * Stays as tall as it got, for as long as it is as wide. At the end of the page, getting smaller would move
+ * everything above it, and with it what someone points at.
+ */
+function Steady(props: React.ComponentProps<"div">) {
+  const box = React.useRef<HTMLDivElement>(null)
+  const tallest = React.useRef({ width: 0, height: 0 })
+  React.useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    if (el.offsetWidth !== tallest.current.width) {
+      el.style.minHeight = ""
+      tallest.current = { width: el.offsetWidth, height: 0 }
+    }
+    if (el.offsetHeight <= tallest.current.height) return
+    tallest.current.height = el.offsetHeight
+    el.style.minHeight = `${el.offsetHeight}px`
+  })
+  return <div ref={box} {...props} />
+}
+
 export function RoutingPage({ state, status }: { state: AppState; status?: Status }) {
   const nets = state.networks
   const qc = useQueryClient()
@@ -330,23 +351,6 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
               <p className="text-sm text-muted-foreground">Add a second network to link networks together.</p>
             ) : (
               <div>
-                {/* above the boxes, as the matrix may be out of view; keeps its line, so they don't move */}
-                <div className="@container">
-                  <p className="mb-2 min-h-[3lh] text-sm text-muted-foreground @min-[40rem]:min-h-[2lh] pointer-coarse:hidden">
-                    {!preview && "Point at a box to see what it would change."}
-                    {/* only what a box would do is news, not the hint that comes back after it */}
-                    <span role="status">
-                      {pointed &&
-                        preview &&
-                        [
-                          `From ${nameOf(pointed[0])} to ${nameOf(pointed[1])}:`,
-                          describeChanges(state, preview),
-                          describeLans(state, preview),
-                          describeLate(state, preview, pointed[0], pointed[1], notes),
-                        ].join(" ")}
-                    </span>
-                  </p>
-                </div>
                 <div className="relative [&>[data-slot=table-container]]:scroll-pr-6 [&>[data-slot=table-container]]:scroll-pl-36">
                   <Table more aria-label="Network links" className="[&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
                     <TableHeader>
@@ -437,6 +441,25 @@ export function RoutingPage({ state, status }: { state: AppState; status?: Statu
                 </button>
               )}
             </div>
+            {/* Below the boxes and Undo: however long it gets, it must not push away what someone points at. */}
+            {nets.length > 1 && (
+              <Steady className="@container mt-3 text-sm text-muted-foreground pointer-coarse:hidden">
+                <p className="wrap-anywhere">
+                  {!preview && "Point at a box to see what it would change."}
+                  {/* only what a box would do is news, not the hint that comes back after it */}
+                  <span role="status">
+                    {pointed &&
+                      preview &&
+                      [
+                        `From ${nameOf(pointed[0])} to ${nameOf(pointed[1])}:`,
+                        describeChanges(state, preview),
+                        describeLans(state, preview),
+                        describeLate(state, preview, pointed[0], pointed[1], notes),
+                      ].join(" ")}
+                  </span>
+                </p>
+              </Steady>
+            )}
             {reminders.size > 0 && (
               <div className="@container mt-4 border-t pt-4">
                 <p role="status" className="text-sm font-medium">

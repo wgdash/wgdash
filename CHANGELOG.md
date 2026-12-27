@@ -17,6 +17,7 @@ running version's section afterward.
 - Selecting a network under **Internet trouble** always shows that network on the map, also when the mouse comes to rest on something else.
 - After you close one of two ways between networks, the message starts with what was closed.
 - The keyboard focus no longer gets lost on the map when the mouse rests on another network.
+- In **Network links**, the preview of a change stands below the boxes. Above them, a long one pushed the box away from the mouse, and both flickered.
 - In **Network links**, Tab stops at one box and the arrow keys go to the others, as in the access matrix.
 - Wide tables on the Routing page are shaded at the edge as long as more columns follow. On a touch screen, the result of a new link starts with the LANs it opened.
 
