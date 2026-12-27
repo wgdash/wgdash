@@ -1,4 +1,5 @@
-import type { AppState, Network, Peer } from "@/lib/api"
+import { awayText } from "@/components/peer-status"
+import type { AppState, Network, Peer, Status } from "@/lib/api"
 import { type Way, wayOf } from "@/lib/access"
 import { listText } from "@/lib/format"
 import { allows, lateFor, type Links, pairKey } from "@/lib/links"
@@ -59,12 +60,14 @@ export interface Internet {
   fault?: { peer?: Peer; settings?: boolean }
   /** The peer it leaves from, if that is not the VPS. */
   exit?: Peer
+  /** Open, but the exit peer is not connected: since when. */
+  away?: string
   /** Open, but no peer uses it. */
   unused?: boolean
 }
 
 /** Whether the internet is reached through the VPN, and how, or why not. */
-export function internetOf(state: State, n: Network): Internet {
+export function internetOf(state: State, n: Network, status?: Status): Internet {
   if (n.egress === "none") return { open: false, text: "Not through this network" }
   const exit = n.egress === "peer" ? state.peers.find((p) => p.id === n.exit_peer_id) : undefined
   // the server drops this traffic; it does not fall back to the VPS
@@ -80,47 +83,65 @@ export function internetOf(state: State, n: Network): Internet {
   const users = enabledIn(state, n).filter((p) => p.id !== exit?.id)
   if (users.length > 0 && users.every((p) => p.no_internet))
     return { open: false, text: "Switched off for all its peers", exit }
+  const away = exit && awayText(exit, status)
   return {
     open: true,
-    text: `Through ${exit ? exit.name : "the VPS (NAT)"}`,
+    text: `Through ${exit ? exit.name : "the VPS (NAT)"}${away ? `, ${away}` : ""}`,
     exit,
+    away,
     unused: users.every((p) => p.internet === "local" || p.no_internet),
   }
 }
 
 /**
- * What traffic over a link still waits for, if it is one of the new ones (as pairKey writes them), whose
- * devices may have the old config.
+ * What a link still waits for, if it is one of the new ones (as pairKey writes them), whose devices may have
+ * the old config. Devices that send everything into the tunnel know the way already: with one of them on each
+ * side, some traffic gets through, and saying otherwise would hide access that is open.
  */
-export function waitsFor(state: Pick<State, "peers">, newLinks: string[], a: Network, b: Network): string | undefined {
+export function waitsFor(
+  state: Pick<State, "peers">,
+  newLinks: string[],
+  a: Network,
+  b: Network,
+): { all: boolean; text: string } | undefined {
   if (!newLinks.includes(pairKey(a.id, b.id))) return
-  const late = lateFor(state.peers, a.id, b.id).map((p) => p.name)
-  if (!late.length) return
+  const peers = lateFor(state.peers, a.id, b.id)
+  if (!peers.length) return
+  const all = [a, b].some((n) => enabledIn(state, n).every((p) => peers.includes(p)))
+  const late = peers.map((p) => p.name)
   const who = late.length > 2 ? `${late.length} devices` : listText(late)
-  return `once ${who} ${late.length > 1 ? "have their" : "has its"} new config`
+  const many = late.length > 1
+  return {
+    all,
+    text: all
+      ? `once ${who} ${many ? "have their" : "has its"} new config`
+      : `${who} still ${many ? "need their" : "needs its"} new config`,
+  }
 }
 
 /** What the map shows for a network, in words. */
-export function describePaths(state: State & Links, n: Network, newLinks: string[] = []): string {
+export function describePaths(state: State & Links, n: Network, newLinks: string[] = [], status?: Status): string {
   const others = (...ways: Standing[]) =>
     state.networks.filter((o) => o.id !== n.id && ways.includes(standing(state, n, o))).map((o) => o.name)
-  const [to, back] = [others("both", "forth"), others("back")]
+  const [both, forth, back] = [others("both"), others("forth"), others("back")]
   const lans = state.networks
     .filter((o) => gets(standing(state, n, o)))
     .flatMap((o) => sitesIn(state, o))
     .map((p) => p.name)
   const open = publicIn(state, n).map((p) => p.name)
-  const internet = internetOf(state, n)
+  const internet = internetOf(state, n, status)
   // only the first letter: names keep theirs
   const how = internet.text.replace(/^./, (c) => c.toLowerCase())
   return [
     isEmpty(state, n) && "No active peers.",
     internet.fault ? `Internet ${how}.` : `Internet: ${how}.`,
-    to.length > 0 && `Can connect to ${listText(to)}.`,
+    both.length > 0 && `Linked both ways with ${listText(both)}.`,
+    forth.length > 0 && `Can connect to ${listText(forth)}, which can only reply.`,
     back.length > 0 && `Can only reply to ${listText(back)}.`,
     ...state.networks.map((o) => {
       const wait = o.id !== n.id && standing(state, n, o) !== "none" && waitsFor(state, newLinks, n, o)
-      return wait && `The link with ${o.name} works ${wait}.`
+      if (!wait) return
+      return wait.all ? `The link with ${o.name} works ${wait.text}.` : `For the link with ${o.name}, ${wait.text}.`
     }),
     lans.length > 0 && `Reaches the LANs behind ${listText(lans)}.`,
     n.isolate && "Its peers can't reach each other.",

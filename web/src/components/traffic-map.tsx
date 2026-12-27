@@ -10,15 +10,16 @@ import {
   UserLockIcon,
   type LucideIcon,
 } from "lucide-react"
+import { toast } from "sonner"
 
-import { usePeerDialogs } from "@/components/peer-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import type { AppState, Network } from "@/lib/api"
+import { api, type AppState, type Network, type Peer, type Status, useApiMutation } from "@/lib/api"
 import type { Links } from "@/lib/links"
 import {
   describePaths,
   gets,
+  type Internet,
   internetOf,
   isEmpty,
   publicIn,
@@ -36,28 +37,35 @@ import { cn } from "@/lib/utils"
 // once and leaves the VPS on every way that is open. One that only gets replies is met by packets that
 // come from the other side.
 
-const STANDING: Record<Standing, string> = {
-  own: "Its peers can reach each other",
-  isolated: "Its peers can't reach each other",
-  both: "Can connect, both ways",
-  forth: "Can connect",
-  back: "Can only reply",
-  none: "Not linked",
+/** With the name of the network that is followed: the line stands under the name of the other one. */
+const STANDING: Record<Standing, (from: string) => string> = {
+  own: () => "Its peers can reach each other",
+  isolated: () => "Its peers can't reach each other",
+  both: () => "Both can connect",
+  forth: (from) => `${from} can connect`,
+  back: (from) => `${from} can only reply`,
+  none: () => "Not linked",
 }
 
 /** The same, for what a network link would change. */
-const previewOf = (is: Standing) =>
+const previewOf = (is: Standing, from: string) =>
   is === "both"
-    ? "Could connect, both ways"
+    ? "Both could connect"
     : is === "forth"
-      ? "Could connect"
+      ? `${from} could connect`
       : is === "back"
-        ? "Could then only reply"
-        : "Could no longer connect"
+        ? `${from} could then only reply`
+        : `${from} could no longer connect`
 
 /** A link in small text, with room for a finger around it. */
 const textLink =
   "relative min-h-6 link after:absolute after:-inset-x-2 after:inset-y-0 pointer-coarse:after:-inset-y-2.5"
+
+/** For what gets the focus from a button that goes away: not behind the header of the page. */
+const belowHeader = "scroll-mt-[calc(var(--app-header,0px)+0.75rem)]"
+
+/** What is wrong with the internet of a network, in a few words. */
+const troubleOf = ({ fault, away }: Internet) => (fault ? "Internet blocked" : away ? `Exit ${away}` : undefined)
 
 /** With more unlinked networks than this, they fold into one row; with one more in all, a phone gets a select. */
 const FEW = 3
@@ -70,6 +78,8 @@ const GAP = 5
 const BEND = 14
 /** How far the way in from the internet runs beside the way out. */
 const BESIDE = 7
+/** Where a curve is steep, up or down says little: there, the two are kept apart to the side. */
+const aside = (from: number, to: number) => Math.max(-1, Math.min(1, (to - from) / 40)) * (BESIDE + 2)
 
 interface Places {
   /** On a narrow screen, the way runs down along the left edge. */
@@ -92,7 +102,7 @@ function wayIn({ down, vps, from }: Places, id: string, beside = false) {
     return `M${a.x} ${y}C${x} ${y} ${x} ${y} ${x} ${y + BEND}L${x} ${vps.y}`
   }
   const [y, hub] = beside ? [a.y - BESIDE, vps.y - BESIDE] : [a.y, vps.y]
-  const mid = (a.x + vps.x - R) / 2
+  const mid = (a.x + vps.x - R) / 2 + (beside ? aside(y, hub) : 0)
   return `M${a.x} ${y}C${mid} ${y} ${mid} ${hub} ${vps.x - R} ${hub}L${vps.x} ${hub}`
 }
 
@@ -105,7 +115,7 @@ function wayOut({ down, vps, to }: Places, id: string, off = 0, beside = false) 
     return `M${x} ${vps.y}L${x} ${y - BEND}C${x} ${y} ${x} ${y} ${end} ${y}`
   }
   const hub = vps.y - (beside ? BESIDE : 0)
-  const mid = (vps.x + R + end) / 2
+  const mid = (vps.x + R + end) / 2 + (beside ? aside(hub, y) : 0)
   return `M${vps.x} ${hub}L${vps.x + R} ${hub}C${mid} ${hub} ${mid} ${y} ${end} ${y}`
 }
 
@@ -143,15 +153,17 @@ interface Line {
   off?: number
   /** Allowed, but nobody is there to send anything, or devices don't know the way yet. */
   quiet?: boolean
+  /** Allowed, but the exit peer is not connected. */
+  away?: boolean
 }
 
 /** For lines that nothing gets through. Opaque, like the others: they share a stretch where the map runs down. */
 const FAINT = "text-[color-mix(in_oklab,var(--foreground)_55%,var(--tint-mint))]"
 
-const lineTone = ({ mark, change, open, quiet }: Line) =>
+const lineTone = ({ mark, change, open, quiet, away }: Line) =>
   change === "gained"
     ? "text-success-text"
-    : change === "lost"
+    : change === "lost" || away
       ? "text-warning-text"
       : open
         ? "text-public-text"
@@ -194,8 +206,11 @@ export function TrafficMap({
   onShow,
   newLinks,
   preview,
+  status,
 }: {
   state: AppState
+  /** Who is connected. Without it, the map says nothing about that. */
+  status?: Status
   /** The network to follow. The first one, as long as nobody picked one. */
   shown: string | null
   onShow: (network: string) => void
@@ -211,7 +226,29 @@ export function TrafficMap({
   }
 }) {
   const id = React.useId()
-  const dialogs = usePeerDialogs()
+  const setEnabled = useApiMutation((v: { peer: Peer; enabled: boolean }) =>
+    api("PATCH", `/api/peers/${v.peer.id}`, { enabled: v.enabled }),
+  )
+  const turnOn = (peer: Peer) =>
+    setEnabled.mutate(
+      { peer, enabled: true },
+      {
+        onError: (e) => toast.error(e.message),
+        onSuccess: (r) => {
+          // that it didn't work on the host has a message of its own
+          if ("apply_errors" in r && r.apply_errors?.length) return
+          toast.success(`${peer.name} turned on`, {
+            description: "Its network has internet once it connects.",
+            duration: 10000,
+            position: "bottom-left",
+            action: {
+              label: "Undo",
+              onClick: () => setEnabled.mutate({ peer, enabled: false }, { onError: (e) => toast.error(e.message) }),
+            },
+          })
+        },
+      },
+    )
   const nets = state.networks
   const [pointed, setPointed] = React.useState<string | null>(null)
   const [unfolded, setUnfolded] = React.useState(false)
@@ -222,6 +259,15 @@ export function TrafficMap({
 
   // ---- where things are
   const box = React.useRef<HTMLDivElement>(null)
+  /** For a button that goes away when it is used, and would take the focus along. */
+  const focusPicker = () => {
+    const picker = [
+      ...(box.current?.querySelectorAll<HTMLElement>("[data-from] input:checked, button[data-from]") ?? []),
+    ].find((el) => el.closest("[data-from]")!.getBoundingClientRect().width > 0)
+    picker?.focus({ preventScroll: true })
+    // only if it is out of view, with all of its box: the radio itself has no size
+    picker?.closest("[data-from]")?.scrollIntoView({ block: "nearest" })
+  }
   const [places, setPlaces] = React.useState<Places | null>(null)
   const measure = React.useCallback(() => {
     const map = box.current
@@ -294,7 +340,7 @@ export function TrafficMap({
     n === net || changed(n) || standing(links, net, n) === "none" ? undefined : waitsFor(state, newLinks, net, n)
   const isPublic = publicIn(state, net).length > 0
   const others = nets.flatMap((n) => (n === net ? [] : publicIn(state, n).map((p) => `${p.name} (${n.name})`)))
-  const internet = internetOf(state, net)
+  const internet = internetOf(state, net, status)
   // By the links as they are: pointing at one takes it out of the pile, but must not unfold the others.
   const closed = ways.filter(({ n }) => standing(state, net, n) === "none")
   const folds = closed.length > FEW
@@ -305,13 +351,14 @@ export function TrafficMap({
       key: "internet",
       mark: internet.open ? "forth" : "stop",
       off: isPublic ? BESIDE : 0,
-      quiet: internet.unused,
+      quiet: internet.unused || !!internet.away,
+      away: !!internet.away,
     },
     ...visible.map(({ n, is }) => ({
       key: n.id,
       mark: is === "own" ? ("forth" as const) : is === "none" || is === "isolated" ? ("stop" as const) : is,
       change: changed(n),
-      quiet: isEmpty(state, n) || isEmpty(state, net) || !!waits(n),
+      quiet: isEmpty(state, n) || isEmpty(state, net) || !!waits(n)?.all,
     })),
   ]
   if (pile.length > 0) lines.push({ key: "pile", mark: "stop" })
@@ -329,7 +376,7 @@ export function TrafficMap({
     <div
       ref={box}
       // from the top: a longer list on the right must not move the boxes under the mouse
-      className="relative grid content-start gap-y-6 @2xl:grid-cols-[minmax(10rem,15rem)_minmax(3rem,1fr)_auto_minmax(5rem,1.4fr)_minmax(16rem,26rem)] @2xl:items-start"
+      className="relative grid content-start gap-y-6 @min-[38rem]:grid-cols-[minmax(10rem,15rem)_minmax(3rem,1fr)_auto_minmax(5rem,1.4fr)_minmax(16rem,26rem)] @min-[38rem]:items-start"
     >
       {/* clipped, like the packets: until a new width is measured, old lines would make the page wider */}
       <svg aria-hidden className="pointer-events-none absolute inset-0 size-full overflow-hidden">
@@ -357,7 +404,7 @@ export function TrafficMap({
                       d={d}
                       className={cn("fill-none stroke-current", (solid || l.open) && "animate-draw")}
                       style={{ animationDelay: "120ms" }}
-                      strokeWidth={l.mark === "stop" || (l.quiet && !l.change) ? 1.5 : 2}
+                      strokeWidth={l.mark === "stop" || (l.quiet && !l.change && !l.away) ? 1.5 : 2}
                       {...(solid || l.open ? { pathLength: 1, strokeDasharray: "1 1" } : { strokeDasharray: "4 4" })}
                     />
                     {!l.open && (
@@ -428,16 +475,16 @@ export function TrafficMap({
       )}
 
       {/* the VPS goes with the list of networks, whose height stays the same whichever is followed */}
-      <div className="contents @2xl:col-span-3 @2xl:grid @2xl:grid-cols-subgrid @2xl:items-center">
+      <div className="contents @min-[38rem]:col-span-3 @min-[38rem]:grid @min-[38rem]:grid-cols-subgrid @min-[38rem]:items-center">
         <div
           role="radiogroup"
           aria-label="Network to follow"
-          className={cn("relative grid gap-2 pl-12 @2xl:pl-0", many && "@max-2xl:hidden")}
+          className={cn("relative grid gap-2 pl-12 @min-[38rem]:pl-0", many && "@max-[38rem]:hidden")}
           // not on the way from one network to the next
           onPointerLeave={() => setPointed(null)}
         >
           {nets.map((n) => {
-            const broken = !!internetOf(state, n).fault
+            const trouble = troubleOf(internetOf(state, n, status))
             return (
               <label
                 key={n.id}
@@ -445,7 +492,10 @@ export function TrafficMap({
                 data-followed={(n.id === net.id && n.id !== picked.id) || undefined}
                 onPointerEnter={(e) => e.pointerType === "mouse" && setPointed(n.id)}
                 // the picked one stays marked while the mouse, or a network link, shows another
-                className="group relative grid cursor-pointer gap-0.5 rounded-xl bg-raised px-3 py-2.5 text-sm has-checked:bg-foreground has-checked:text-background has-focus-visible:ring-2 has-focus-visible:ring-ring has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-tint-mint data-followed:bg-background data-followed:inset-ring-2 data-followed:inset-ring-foreground/70"
+                className={cn(
+                  "group relative grid cursor-pointer gap-0.5 rounded-xl bg-raised px-3 py-2.5 text-sm has-checked:bg-foreground has-checked:text-background has-focus-visible:ring-2 has-focus-visible:ring-ring has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-tint-mint data-followed:bg-background data-followed:inset-ring-2 data-followed:inset-ring-foreground/70",
+                  belowHeader,
+                )}
               >
                 <input
                   type="radio"
@@ -459,10 +509,10 @@ export function TrafficMap({
                 />
                 <span className="flex items-start justify-between gap-2 font-medium">
                   <span className="min-w-0 wrap-anywhere">{n.name}</span>
-                  {broken && (
+                  {trouble && (
                     <TriangleAlertIcon
                       role="img"
-                      aria-label="Internet blocked"
+                      aria-label={trouble}
                       className="mt-0.5 size-4 shrink-0 text-warning-text group-has-checked:text-background"
                     />
                   )}
@@ -472,7 +522,7 @@ export function TrafficMap({
                 </span>
                 <Without state={state} n={n} className="mt-1 group-has-checked:text-background/80" />
                 <span id={`${id}-${n.id}`} hidden>
-                  {describePaths(state, n, newLinks)}
+                  {describePaths(state, n, newLinks, status)}
                 </span>
               </label>
             )
@@ -481,25 +531,26 @@ export function TrafficMap({
 
         {many && (
           // a long list would push what it changes off a small screen
-          <div className="relative grid gap-1.5 pl-12 @2xl:hidden">
+          <div className="relative grid gap-1.5 pl-12 @min-[38rem]:hidden">
             <Select value={net.id} onValueChange={onShow}>
               <SelectTrigger
                 data-from={net.id}
                 aria-label="Network to follow"
                 aria-describedby={`${id}-select`}
-                className="w-full data-[size=default]:h-11"
+                className={cn("w-full data-[size=default]:h-11", belowHeader)}
               >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {nets.map((n) => (
-                  <SelectItem key={n.id} value={n.id} className="pointer-coarse:min-h-11">
-                    {n.name} <span className="font-mono text-xs text-muted-foreground">{n.cidr}</span>
-                    {internetOf(state, n).fault && (
-                      <TriangleAlertIcon role="img" aria-label="Internet blocked" className="text-warning-text" />
-                    )}
-                  </SelectItem>
-                ))}
+                {nets.map((n) => {
+                  const trouble = troubleOf(internetOf(state, n, status))
+                  return (
+                    <SelectItem key={n.id} value={n.id} className="pointer-coarse:min-h-11">
+                      {n.name} <span className="font-mono text-xs text-muted-foreground">{n.cidr}</span>
+                      {trouble && <TriangleAlertIcon role="img" aria-label={trouble} className="text-warning-text" />}
+                    </SelectItem>
+                  )
+                })}
               </SelectContent>
             </Select>
             <Without state={state} n={net} />
@@ -507,22 +558,28 @@ export function TrafficMap({
             {/* apart enough that the room for a finger around them doesn't overlap */}
             <div className="mt-1.5 grid gap-1.5 empty:hidden pointer-coarse:gap-5">
               {nets
-                .filter((n) => n !== net && internetOf(state, n).fault)
-                .map((n) => (
+                .flatMap((n) => {
+                  const trouble = n !== net && troubleOf(internetOf(state, n, status))
+                  return trouble ? [{ n, trouble }] : []
+                })
+                .map(({ n, trouble }) => (
                   <span key={n.id} className="flex items-center gap-1 text-xs text-warning-text">
                     <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden />
                     <button
                       type="button"
                       className={cn(textLink, "text-left wrap-anywhere")}
-                      onClick={() => onShow(n.id)}
+                      onClick={() => {
+                        onShow(n.id)
+                        focusPicker()
+                      }}
                     >
-                      Internet blocked in {n.name}
+                      {n.name}: {trouble.replace(/^./, (c) => c.toLowerCase())}
                     </button>
                   </span>
                 ))}
             </div>
             <span id={`${id}-select`} hidden>
-              {describePaths(state, net, newLinks)}
+              {describePaths(state, net, newLinks, status)}
             </span>
           </div>
         )}
@@ -533,7 +590,7 @@ export function TrafficMap({
             aria-hidden
             className={cn(
               "absolute flex size-6 -translate-1/2 items-center justify-center rounded-md bg-background",
-              internet.fault && "text-warning-text",
+              (internet.fault || internet.away) && "text-warning-text",
             )}
             style={{
               left: (ready.vps.x + ready.to.internet.x - GAP) / 2,
@@ -544,7 +601,7 @@ export function TrafficMap({
           </span>
         )}
 
-        <div className="relative flex items-center gap-3 @2xl:col-start-3 @2xl:flex-col @2xl:gap-1.5 @2xl:pt-5.5">
+        <div className="relative flex items-center gap-3 @min-[38rem]:col-start-3 @min-[38rem]:flex-col @min-[38rem]:gap-1.5 @min-[38rem]:pt-5.5">
           <Tile icon={ServerIcon} data-hub="" />
           <span className="text-xs font-medium">VPS</span>
         </div>
@@ -552,7 +609,7 @@ export function TrafficMap({
 
       <ul
         aria-label={`Where traffic from ${net.name} can go`}
-        className="relative grid gap-5 pl-12 @2xl:col-start-5 @2xl:pl-0"
+        className="relative grid gap-5 pl-12 @min-[38rem]:col-start-5 @min-[38rem]:pl-0"
       >
         <Goal
           id="internet"
@@ -560,21 +617,25 @@ export function TrafficMap({
           name="Internet"
           dim={!internet.open && !isPublic}
           says={
-            internet.fault ? (
+            internet.fault || internet.away ? (
               <span className="flex flex-wrap items-center gap-x-2 text-warning-text">
                 <span className="flex items-center gap-1">
                   <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden /> {internet.text}
                 </span>
-                {internet.fault.peer && (
+                {internet.fault?.peer && (
                   <button
                     type="button"
                     className={textLink}
-                    onClick={() => dialogs.open({ peer: internet.fault?.peer })}
+                    disabled={setEnabled.isPending}
+                    onClick={() => {
+                      turnOn(internet.fault!.peer!)
+                      focusPicker()
+                    }}
                   >
-                    Edit {internet.fault.peer.name}
+                    Turn on {internet.fault.peer.name}
                   </button>
                 )}
-                {internet.fault.settings && (
+                {internet.fault?.settings && (
                   <button type="button" className={textLink} onClick={() => (location.hash = "settings")}>
                     Open Settings
                   </button>
@@ -631,19 +692,19 @@ export function TrafficMap({
             followed={n === net}
             says={
               changed(n)
-                ? `${previewOf(is)}${preview?.noticed ? "" : ", but no peer would notice"}`
+                ? `${previewOf(is, net.name)}${preview?.noticed ? "" : ", but no peer would notice"}`
                 : !isEmpty(state, n) || is === "none"
                   ? waits(n)
-                    ? // still allowed, so the clock belongs to what it waits for
+                    ? // allowed all the same, so the clock belongs to what it waits for
                       [
-                        `${STANDING[is]}, `,
+                        `${STANDING[is](net.name)}${waits(n)!.all ? "," : "."} `,
                         <ClockIcon key="clock" className="mr-1 inline size-3.5 align-[-0.2em]" aria-hidden />,
-                        waits(n),
+                        waits(n)!.text,
                       ]
-                    : STANDING[is]
+                    : STANDING[is](net.name)
                   : n === net
                     ? "No active peers"
-                    : `${STANDING[is]}, but it has no active peers`
+                    : `${STANDING[is](net.name)}, but ${n.name} has no active peers`
             }
             change={changed(n)}
             dim={!gets(is) || (n === net && isEmpty(state, n))}
@@ -757,7 +818,7 @@ function Goal({
         </div>
         <div
           className={cn(
-            "text-xs",
+            "text-xs wrap-anywhere",
             change === "gained"
               ? "text-success-text"
               : change === "lost"

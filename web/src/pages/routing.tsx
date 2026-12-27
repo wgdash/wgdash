@@ -8,11 +8,11 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Checkbox } from "@/components/ui/checkbox"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { api, type AppState, type MutationResult, type Network, useApiMutation, usePlan } from "@/lib/api"
+import { api, type AppState, type MutationResult, type Network, type Status, useApiMutation, usePlan } from "@/lib/api"
 import { allows, describeLink, type Links, newRoutesHint, pairKey, setWay } from "@/lib/links"
 import { AccessMatrix, behindNames, clearOfHeader } from "@/components/access-matrix"
 import { TrafficMap } from "@/components/traffic-map"
-import { changes, describeChanges } from "@/lib/access"
+import { atOnce, changes, describeChanges } from "@/lib/access"
 import { cn } from "@/lib/utils"
 
 /** The first column of the links: it stays in view when the table scrolls sideways. */
@@ -40,7 +40,7 @@ function loadNotes(): string[] {
   }
 }
 
-export function RoutingPage({ state }: { state: AppState }) {
+export function RoutingPage({ state, status }: { state: AppState; status?: Status }) {
   const nets = state.networks
   const qc = useQueryClient()
   const [notes, setNotes] = React.useState(loadNotes)
@@ -86,9 +86,16 @@ export function RoutingPage({ state }: { state: AppState }) {
         // when that link is taken back or removed
         const linked = allows(next, a.id, b.id) || allows(next, b.id, a.id)
         saveNotes((isNew && !undoing) || (had.includes(key) && linked) ? [...kept, key] : kept)
+        // a new link: first what is left to do, then who doesn't have to wait for it
+        const todo = open && ((isNew && !undoing) || had.includes(key)) && newRoutesHint(state.peers, a.id, b.id)
+        const now = atOnce(state, did, a.id, b.id)
         toast.success(title, {
-          description: [who, isNew && !undoing && newRoutesHint(state.peers, a.id, b.id)].filter(Boolean).join(" "),
+          description: todo
+            ? [todo, now.gained.size > 0 && describeChanges(state, now, true)].filter(Boolean).join(" ")
+            : who,
           duration: 10000,
+          // the change shows on the right of the map
+          position: "bottom-left",
           action: undoing ? undefined : { label: "Undo", onClick: () => toggle(a, b, !open, true) },
         })
       },
@@ -118,137 +125,148 @@ export function RoutingPage({ state }: { state: AppState }) {
         pending={setLinks.isPending}
       />
 
-      <Card tone="sky">
-        <CardHeader>
-          <CardTitle>Network links</CardTitle>
-          <CardDescription>
-            Tick a box to let peers in one network (row) open connections to peers in another (column). Replies always
-            get back. Tick both directions to let either side connect; anything not ticked is dropped.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {nets.length < 2 ? (
-            <p className="text-sm text-muted-foreground">Add a second network to link networks together.</p>
-          ) : (
-            <div className={cn("[&>[data-slot=table-container]]:scroll-pl-36", clearOfHeader)}>
-              {/* above the boxes, as the matrix may be out of view; keeps its line, so they don't move */}
-              <p className="mb-2 min-h-[2lh] text-sm text-muted-foreground sm:min-h-[1lh] pointer-coarse:hidden">
-                {!preview && "Point at a box to see what it would change."}
-                {/* only what a box would do is news, not the hint that comes back after it */}
-                <span role="status">
-                  {pointed &&
-                    preview &&
-                    `From ${nameOf(pointed[0])} to ${nameOf(pointed[1])}: ${describeChanges(state, preview)}`}
-                </span>
-              </p>
-              <Table aria-label="Network links" className="[&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead scope="col" className={names}>
-                      From ↓ / to →
-                    </TableHead>
-                    {nets.map((n) => (
-                      <TableHead key={n.id} scope="col" className="text-center">
-                        {n.name}
+      {/* Side by side where the table and the map both fit, so that a box and the line it would change are in
+          one view. Only the table says how wide the first one is: text next to it wraps. */}
+      <div className="flex flex-wrap gap-6">
+        <Card tone="sky" className="max-w-full min-w-0 flex-auto">
+          <CardHeader>
+            <CardTitle>Network links</CardTitle>
+            <CardDescription>
+              Tick a box to let peers in one network (row) open connections to peers in another (column). Replies always
+              get back. Tick both directions to let either side connect; anything not ticked is dropped.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {nets.length < 2 ? (
+              <p className="text-sm text-muted-foreground">Add a second network to link networks together.</p>
+            ) : (
+              <div className={cn("[&>[data-slot=table-container]]:scroll-pl-36", clearOfHeader)}>
+                {/* above the boxes, as the matrix may be out of view; keeps its line, so they don't move */}
+                <div className="@container">
+                  <p className="mb-2 min-h-[2lh] text-sm text-muted-foreground @2xl:min-h-[1lh] pointer-coarse:hidden">
+                    {!preview && "Point at a box to see what it would change."}
+                    {/* only what a box would do is news, not the hint that comes back after it */}
+                    <span role="status">
+                      {pointed &&
+                        preview &&
+                        `From ${nameOf(pointed[0])} to ${nameOf(pointed[1])}: ${describeChanges(state, preview)}`}
+                    </span>
+                  </p>
+                </div>
+                <Table aria-label="Network links" className="[&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead scope="col" className={names}>
+                        From ↓ / to →
                       </TableHead>
-                    ))}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {nets.map((a) => (
-                    <TableRow key={a.id} className="hover:bg-transparent">
-                      <th scope="row" className={cn(names, "p-2 text-left align-middle wrap-anywhere")}>
-                        <div className="font-medium">{a.name}</div>
-                        <div className="font-mono text-xs font-normal text-muted-foreground">{a.cidr}</div>
-                      </th>
-                      {nets.map((b) => (
-                        <TableCell
-                          key={b.id}
-                          className="text-center [&:has([role=checkbox])]:pr-2"
-                          onPointerEnter={(e) => e.pointerType === "mouse" && a.id !== b.id && setPointed([a.id, b.id])}
-                          onPointerLeave={() => setPointed(null)}
-                        >
-                          {a.id === b.id ? (
-                            // the same dot as in the matrix, where a dash means no access
-                            <span className="text-muted-foreground">·</span>
-                          ) : (
-                            <Checkbox
-                              className="relative after:absolute after:-inset-3 after:content-['']"
-                              aria-label={`${a.name} can connect to ${b.name}`}
-                              checked={allows(state, a.id, b.id)}
-                              disabled={setLinks.isPending}
-                              onFocus={(e) => e.target.matches(":focus-visible") && setPointed([a.id, b.id])}
-                              onBlur={() => setPointed(null)}
-                              onCheckedChange={(v) => {
-                                // done: showing how to undo it right away would only confuse
-                                setPointed(null)
-                                toggle(a, b, v === true)
-                              }}
-                            />
-                          )}
-                        </TableCell>
+                      {nets.map((n) => (
+                        <TableHead key={n.id} scope="col" className="text-center">
+                          {n.name}
+                        </TableHead>
                       ))}
                     </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {nets.map((a) => (
+                      <TableRow key={a.id} className="hover:bg-transparent">
+                        <th scope="row" className={cn(names, "p-2 text-left align-middle wrap-anywhere")}>
+                          <div className="font-medium">{a.name}</div>
+                          <div className="font-mono text-xs font-normal text-muted-foreground">{a.cidr}</div>
+                        </th>
+                        {nets.map((b) => (
+                          <TableCell
+                            key={b.id}
+                            className="text-center [&:has([role=checkbox])]:pr-2"
+                            onPointerEnter={(e) =>
+                              e.pointerType === "mouse" && a.id !== b.id && setPointed([a.id, b.id])
+                            }
+                            onPointerLeave={() => setPointed(null)}
+                          >
+                            {a.id === b.id ? (
+                              // the same dot as in the matrix, where a dash means no access
+                              <span className="text-muted-foreground">·</span>
+                            ) : (
+                              <Checkbox
+                                className="relative after:absolute after:-inset-3 after:content-['']"
+                                aria-label={`${a.name} can connect to ${b.name}`}
+                                checked={allows(state, a.id, b.id)}
+                                // not disabled, which would take the focus away from the box just ticked
+                                aria-disabled={setLinks.isPending}
+                                onFocus={(e) => e.target.matches(":focus-visible") && setPointed([a.id, b.id])}
+                                onBlur={() => setPointed(null)}
+                                onCheckedChange={(v) => {
+                                  if (setLinks.isPending) return
+                                  // done: showing how to undo it right away would only confuse
+                                  setPointed(null)
+                                  toggle(a, b, v === true)
+                                }}
+                              />
+                            )}
+                          </TableCell>
+                        ))}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+            {reminders.length > 0 && (
+              <div className="@container mt-4 border-t pt-4">
+                <p className="text-sm font-medium">Devices that still need their new config</p>
+                <p className="text-sm text-muted-foreground">
+                  The server applies a link at once, but a device only learns the other network's addresses from its
+                  config. Until it has the new one, it can't use the link. Devices not listed here need nothing new.
+                </p>
+                <ul className="mt-2 grid gap-2">
+                  {reminders.map((r) => (
+                    <li key={r.key} className="flex items-start justify-between gap-3 text-sm">
+                      <span>
+                        <span className="font-medium">{r.title}.</span> {r.todo}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => saveNotes(loadNotes().filter((k) => k !== r.key))}
+                      >
+                        Done
+                      </Button>
+                    </li>
                   ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-          {reminders.length > 0 && (
-            <div className="mt-4 border-t pt-4">
-              <p className="text-sm font-medium">Devices that still need their new config</p>
-              <p className="text-sm text-muted-foreground">
-                The server applies a link at once, but a device only learns the other network's addresses from its
-                config. Until it has the new one, traffic across the link does not get through.
-              </p>
-              <ul className="mt-2 grid gap-2">
-                {reminders.map((r) => (
-                  <li key={r.key} className="flex items-start justify-between gap-3 text-sm">
-                    <span>
-                      <span className="font-medium">{r.title}.</span> {r.todo}
-                    </span>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => saveNotes(loadNotes().filter((k) => k !== r.key))}
-                    >
-                      Done
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                </ul>
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
-      <Card tone="mint">
-        <CardHeader>
-          <CardTitle>Traffic paths</CardTitle>
-          <CardDescription>
-            Where the VPS lets traffic from each network go. A device's own AllowedIPs can leave some of it out.
-            {nets.length > 1 && " Select a network to follow it."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="@container">
-          <TrafficMap
-            state={state}
-            shown={followed}
-            onShow={setFollowed}
-            newLinks={reminders.map((r) => r.key)}
-            preview={
-              pointed && next && preview
-                ? {
-                    from: pointed[0],
-                    to: pointed[1],
-                    links: next,
-                    noticed: preview.gained.size + preview.lost.size > 0,
-                  }
-                : undefined
-            }
-          />
-        </CardContent>
-      </Card>
+        <Card tone="mint" className="min-w-0 flex-[8_1_41rem]">
+          <CardHeader>
+            <CardTitle>Traffic paths</CardTitle>
+            <CardDescription>
+              Where the VPS lets traffic from each network go. A device's own AllowedIPs can leave some of it out.
+              {nets.length > 1 && " Select a network to follow it."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="@container">
+            <TrafficMap
+              state={state}
+              shown={followed}
+              onShow={setFollowed}
+              newLinks={reminders.map((r) => r.key)}
+              status={status}
+              preview={
+                pointed && next && preview
+                  ? {
+                      from: pointed[0],
+                      to: pointed[1],
+                      links: next,
+                      noticed: preview.gained.size + preview.lost.size > 0,
+                    }
+                  : undefined
+              }
+            />
+          </CardContent>
+        </Card>
+      </div>
 
       <Card tone="stone">
         <CardHeader>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { changes, describeChanges, reachesWith, reason } from "@/lib/access"
+import { atOnce, changes, describeChanges, reachesWith, reason } from "@/lib/access"
 import type { Network, Peer } from "@/lib/api"
 import { type Links, setWay } from "@/lib/links"
 
@@ -99,6 +99,15 @@ describe("changes", () => {
     expect(describeChanges(s, open, true)).toBe("jeho and janick can now connect to mac.")
     const closed = changes(s, setWay(s, "main", "atios", false))
     expect(describeChanges(s, closed)).toBe("mac could no longer connect to jeho and janick.")
+  })
+  it("tells what works at once, before devices have their new config", () => {
+    const full = (id: string) =>
+      base().map((p) => ({ ...p, effective_routing: p.id === id ? "split" : "full" }) as Peer)
+    const t = setup(nets, full("jeho"), oneWay)
+    const did = changes(t, setWay(t, "atios", "main", true))
+    expect([...atOnce(t, did, "atios", "main").gained]).toEqual(["janick>mac"])
+    const u = setup(nets, full("mac"), oneWay)
+    expect(atOnce(u, changes(u, setWay(u, "atios", "main", true)), "atios", "main").gained.size).toBe(0)
   })
   it("leaves out peers that would not notice", () => {
     const peers = base().map((p) =>

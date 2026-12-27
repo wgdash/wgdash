@@ -376,7 +376,7 @@ export default function App() {
               </TabsContent>
               <TabsContent value="routing">
                 <LazyPage>
-                  <RoutingPage state={s} />
+                  <RoutingPage state={s} status={status.data} />
                 </LazyPage>
               </TabsContent>
               <TabsContent value="activity">

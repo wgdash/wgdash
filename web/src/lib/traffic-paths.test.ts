@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import type { Network, Peer } from "@/lib/api"
+import type { Network, Peer, Status } from "@/lib/api"
 import {
   describePaths,
   gets,
@@ -127,6 +127,23 @@ describe("internetOf", () => {
     // closed on purpose is not a fault
     expect(internetOf(state, knx).fault).toBeUndefined()
   })
+  it("says when the exit peer is turned on but not connected", () => {
+    const status = (over: Partial<Status> = {}): Status => ({ now: 10_000, peers: {}, ...over })
+    const at = (handshake: number) => status({ peers: { "key-jeho": { handshake } as Status["peers"][string] } })
+    const exit = withPeers(peer("jeho", "atios", { public_key: "key-jeho" }), peer("b", "atios"))
+    // still open: a peer without a keepalive may only be quiet
+    expect(internetOf(exit, atios, status())).toMatchObject({
+      open: true,
+      away: "never connected",
+      text: "Through jeho, never connected",
+    })
+    expect(internetOf(exit, atios, at(2800)).text).toBe("Through jeho, last seen 2h ago")
+    expect(internetOf(exit, atios, status({ seen: { jeho: 9400 } })).away).toBe("last seen 10m ago")
+    expect(internetOf(exit, atios, at(9990))).toMatchObject({ text: "Through jeho", away: undefined })
+    // nothing is known before the status arrives
+    expect(internetOf(exit, atios).away).toBeUndefined()
+    expect(describePaths(exit, atios, [], status())).toContain("Internet: through jeho, never connected.")
+  })
   it("is closed when it is switched off for every peer that could use it", () => {
     const off = peer("a", "atios", { no_internet: true })
     expect(internetOf(withPeers(peer("jeho", "atios"), off), atios).open).toBe(false)
@@ -143,14 +160,25 @@ describe("waitsFor", () => {
 
   it("names who needs the new config of a new link", () => {
     const one = withPeers(full, split("hq", "atios"))
-    expect(waitsFor(one, ["atios|main"], main, atios)).toBe("once hq has its new config")
-    expect(waitsFor(one, ["atios|main"], atios, main)).toBe("once hq has its new config")
+    expect(waitsFor(one, ["atios|main"], main, atios)).toEqual({ all: true, text: "once hq has its new config" })
+    expect(waitsFor(one, ["atios|main"], atios, main)?.text).toBe("once hq has its new config")
     const custom = peer("mac", "main", { effective_routing: "custom" })
-    expect(waitsFor(withPeers(custom, split("hq", "atios")), ["atios|main"], main, atios)).toBe(
+    expect(waitsFor(withPeers(custom, split("hq", "atios")), ["atios|main"], main, atios)?.text).toBe(
       "once mac and hq have their new config",
     )
     const three = withPeers(split("a", "main"), split("b", "main"), split("c", "atios"))
-    expect(waitsFor(three, ["atios|main"], main, atios)).toBe("once 3 devices have their new config")
+    expect(waitsFor(three, ["atios|main"], main, atios)?.text).toBe("once 3 devices have their new config")
+  })
+  it("does not hide what works already: two devices that send everything into the tunnel", () => {
+    const bench = peer("bench", "atios", { effective_routing: "full" })
+    const some = withPeers(full, split("hq", "atios"), bench)
+    expect(waitsFor(some, ["atios|main"], main, atios)).toEqual({ all: false, text: "hq still needs its new config" })
+    expect(describePaths(some, main, ["atios|main"])).toContain(
+      "For the link with atios, hq still needs its new config.",
+    )
+    // one that is turned off gets nothing through
+    const off = withPeers(full, split("hq", "atios"), { ...bench, enabled: false })
+    expect(waitsFor(off, ["atios|main"], main, atios)?.all).toBe(true)
   })
   it("is nothing for other links, or when every device knows the way", () => {
     expect(waitsFor(withPeers(split("hq", "atios")), [], main, atios)).toBeUndefined()
@@ -159,7 +187,7 @@ describe("waitsFor", () => {
   })
   it("is part of the summary", () => {
     expect(describePaths(withPeers(full, split("hq", "atios")), main, ["atios|main"])).toContain(
-      "Can connect to atios. The link with atios works once hq has its new config.",
+      "Can connect to atios, which can only reply. The link with atios works once hq has its new config.",
     )
   })
 })
@@ -167,11 +195,16 @@ describe("waitsFor", () => {
 describe("describePaths", () => {
   it("says it all in words", () => {
     expect(describePaths(state, main)).toBe(
-      "Internet: through the VPS (NAT). Can connect to atios. Reaches the LANs behind gate. The internet can reach gate.",
+      "Internet: through the VPS (NAT). Can connect to atios, which can only reply. Reaches the LANs behind gate. The internet can reach gate.",
     )
     expect(describePaths(state, atios)).toBe("Internet: through jeho. Can only reply to main.")
     expect(describePaths(state, knx)).toBe(
       "No active peers. Internet: not through this network. Its peers can't reach each other.",
+    )
+    // who gets in matters as much as who gets out
+    const linked = { ...state, links: [["knx", "main"]] as [string, string][] }
+    expect(describePaths(linked, main)).toContain(
+      "Linked both ways with knx. Can connect to atios, which can only reply.",
     )
     const off = { ...state, peers: [peer("jeho", "atios", { enabled: false }), peer("b", "atios")] }
     expect(describePaths(off, atios)).toBe("Internet blocked: jeho is turned off. Can only reply to main.")

@@ -23,6 +23,13 @@ export function peerState(p: Peer, status?: Status) {
     : ({ tone: "idle", label: "Idle" } as const)
 }
 
+/** Why a peer that is turned on may not carry traffic now, or nothing while it does, or as long as nobody knows. */
+export function awayText(p: Peer, status?: Status) {
+  if (!status || !p.enabled || peerState(p, status).tone === "on") return
+  const { at } = lastSeen(p, status)
+  return at ? `last seen ${ago(at, status.now)}` : "never connected"
+}
+
 /** Label colour for each state: online and idle take their status hue, the rest stay quiet. */
 export const toneText: Record<PeerTone, string> = {
   on: "text-success-text",

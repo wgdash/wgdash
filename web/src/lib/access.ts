@@ -1,5 +1,5 @@
 import type { AppState, Network, Peer } from "@/lib/api"
-import { allows, learnsRoutes, type Links, pairKey } from "@/lib/links"
+import { allows, lateFor, learnsRoutes, type Links, pairKey } from "@/lib/links"
 import { isInside } from "@/lib/prefix"
 
 // Which peer can open connections to which, and why not. The server works this out as well (mayOpen
@@ -114,6 +114,12 @@ export function changes(state: State & Links, next: Links): { gained: Set<string
       ;(now ? lost : gained).add(`${a.id}>${b.id}`)
     }
   return { gained, lost }
+}
+
+/** Only what works at once: without the devices that need a new config for the link between these networks. */
+export function atOnce(state: State, { gained, lost }: ReturnType<typeof changes>, a: string, b: string) {
+  const late = lateFor(state.peers, a, b).map((p) => p.id)
+  return { gained: new Set([...gained].filter((k) => !k.split(">").some((id) => late.includes(id)))), lost }
 }
 
 /** The same in a sentence: who could then connect to whom, or who can, once it is done. */
